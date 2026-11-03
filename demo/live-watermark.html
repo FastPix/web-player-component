@@ -1,0 +1,854 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Live dynamic watermark — FastPix Player</title>
+
+  <!--
+  ════════════════════════════════════════════════════════════════════════════
+   Dynamic watermark for live playback, implemented entirely from the page.
+   The player source is untouched: this script reaches into the player's open
+   shadow root (wrapper, <video>, hls instance, PiP/cast buttons).
+
+   It MUST be a classic, non-deferred script placed BEFORE the player script:
+   it captures native canvas/DOM functions at parse time, so anything that
+   patches them later (DevTools snippets, extensions injected after load) is
+   detected and bypassed.
+
+   Usage:
+     <fastpix-player playback-id="…" stream-type="live-stream"
+                     watermark-text="viewer@example.com"></fastpix-player>
+     FastPixLiveWatermark.attach(document.querySelector("fastpix-player"));
+
+   Attributes read once at attach (later edits are tamper):
+     watermark-text        required; the viewer identity (issue it server-side)
+     watermark-mode        composite (default) | overlay — drm-token forces overlay
+     watermark-opacity     0.15–0.9, default 0.4
+     watermark-show-time   "false" hides the UTC clock line
+     watermark-on-tamper   stop (default) | report
+     watermark-report-url  POST endpoint for start / tamper / prevented beacons
+
+   Events on the player (bubbling, composed):
+     fp:watermark:start {session, mode}
+     fp:watermark:tamper {reason, count, session}   — mark hidden/removed/bypassed
+     fp:watermark:prevented {reason, session}       — escape route refused (PiP, iOS fullscreen)
+     fp:watermark:blocked {reason, session}         — playback stopped until reload
+
+   LIMITS (state these to the team): this is client-side. A viewer who patches the
+   player BEFORE it loads, or films the screen, defeats any client watermark. The
+   goal is that removal is never casual, never silent and never free. Forensic
+   pixel watermarking at the edge is the only mark a client cannot remove.
+  ════════════════════════════════════════════════════════════════════════════
+  -->
+  <script>
+    (function () {
+      "use strict";
+
+      // ── Native references, captured before any other script on the page runs ──
+      const apply = Reflect.apply;
+      const C2D = CanvasRenderingContext2D.prototype;
+      const N = {
+        fillText: C2D.fillText,
+        strokeText: C2D.strokeText,
+        drawImage: C2D.drawImage,
+        clearRect: C2D.clearRect,
+        fillRect: C2D.fillRect,
+        getImageData: C2D.getImageData,
+        measureText: C2D.measureText,
+        createPattern: C2D.createPattern,
+        getComputedStyle: window.getComputedStyle,
+        requestAnimationFrame: window.requestAnimationFrame,
+        cancelAnimationFrame: window.cancelAnimationFrame,
+        setInterval: window.setInterval,
+        clearInterval: window.clearInterval,
+        getBoundingClientRect: Element.prototype.getBoundingClientRect,
+        attachShadow: Element.prototype.attachShadow,
+        sendBeacon: Navigator.prototype.sendBeacon,
+        MutationObserver: window.MutationObserver,
+        ResizeObserver: window.ResizeObserver,
+      };
+
+      // Only the canvas draw path counts as tamper when swapped. Window-level
+      // functions (rAF, getComputedStyle) are legitimately wrapped by monitoring
+      // tools such as Sentry; the watermark simply keeps calling the originals.
+      const GUARDED = ["fillText", "strokeText", "drawImage", "clearRect", "fillRect"];
+
+      const CONFIG_ATTRS = [
+        "watermark-text", "watermark-mode", "watermark-opacity",
+        "watermark-show-time", "watermark-on-tamper", "watermark-report-url",
+      ];
+      const Z_TOP = 2147483000;
+      const CHECK_MS = 700;
+      const STALL_MS = 4000;
+      const MAX_DPR = 2;
+      const FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
+
+      const call = (fn, self, ...args) => apply(fn, self, args);
+      const css = (el) => call(N.getComputedStyle, window, el);
+      const rect = (el) => call(N.getBoundingClientRect, el);
+      const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+      const pad = (n) => String(n).padStart(2, "0");
+      const utcClock = (d) =>
+        `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())} UTC`;
+
+      function sessionCode() {
+        const alphabet = "abcdefghjkmnpqrstuvwxyz23456789";
+        const bytes = crypto.getRandomValues(new Uint8Array(6));
+        return Array.from(bytes, (b) => alphabet[b % alphabet.length]).join("");
+      }
+
+      function readConfig(player) {
+        const text = (player.getAttribute("watermark-text") || "").trim();
+        if (!text) return null;
+        // Browsers paint EME-protected frames black to script, so DRM cannot composite.
+        const drm = Boolean(player.getAttribute("drm-token"));
+        const opacity = parseFloat(player.getAttribute("watermark-opacity"));
+        return {
+          text: text.slice(0, 120),
+          mode: drm || player.getAttribute("watermark-mode") === "overlay" ? "overlay" : "composite",
+          opacity: Number.isFinite(opacity) ? clamp(opacity, 0.15, 0.9) : 0.4,
+          showTime: player.getAttribute("watermark-show-time") !== "false",
+          onTamper: player.getAttribute("watermark-on-tamper") === "report" ? "report" : "stop",
+          reportUrl: player.getAttribute("watermark-report-url"),
+        };
+      }
+
+      // The player builds its shadow DOM asynchronously (and later still with
+      // enable-lazy-loading), so wait for the <video> and its wrapper.
+      function whenPlayerReady(player, timeoutMs = 30000) {
+        const started = performance.now();
+        return new Promise((resolve, reject) => {
+          const poll = () => {
+            const video = player.shadowRoot && player.shadowRoot.querySelector("video");
+            if (video && video.parentElement) return resolve({ video, wrapper: video.parentElement });
+            if (performance.now() - started > timeoutMs) return reject(new Error("player not ready"));
+            call(N.requestAnimationFrame, window, poll);
+          };
+          poll();
+        });
+      }
+
+      const instances = new WeakSet();
+
+      async function attach(player) {
+        if (!(player instanceof HTMLElement) || instances.has(player)) return;
+        const config = readConfig(player);
+        if (!config) throw new Error("watermark-text is required");
+        instances.add(player);
+        const { video, wrapper } = await whenPlayerReady(player);
+        createWatermark(player, wrapper, video, config);
+      }
+
+      function createWatermark(player, wrapper, video, config) {
+        const session = sessionCode();
+        const snapshot = new Map(CONFIG_ATTRS.map((a) => [a, player.getAttribute(a)]));
+        let mode = config.mode;
+        let blocked = false;
+        let blockReason = "";
+        let destroyed = false;
+        let tamperCount = 0;
+        let hasFrame = false;
+        let frameDirty = true;
+        let lastFrameTime = -1;
+        let lastDraw = performance.now();
+        let rafId = 0;
+        let checkTimer = 0;
+        let checkQueued = false;
+        // A violation is reported once, until a check passes again.
+        let activeViolation = null;
+        let probeEnabled = true;
+        let videoFit = "contain";
+        let dpr = 1;
+        let tile = null;
+        let label = { x: 0, y: 0, w: 0, h: 0 };
+
+        // ── Two layers, each a canvas inside a CLOSED shadow root ──────────────
+        //  frame layer: directly above the <video>, below controls and subtitles.
+        //               Composite mode paints the video frames here and makes the
+        //               raw <video> invisible, so hiding this layer hides the picture.
+        //  mark layer:  top of the player, transparent, carries the moving label and
+        //               the tiled pattern. Present in both modes.
+        function makeLayer() {
+          const host = document.createElement("div");
+          host.setAttribute("aria-hidden", "true");
+          const root = call(N.attachShadow, host, { mode: "closed" });
+          const canvas = document.createElement("canvas");
+          root.appendChild(canvas);
+          return { host, root, canvas, ctx: canvas.getContext("2d") };
+        }
+        const mark = makeLayer();
+        const frame = mode === "composite" ? makeLayer() : null;
+
+        const baseHost = [
+          ["position", "absolute"], ["inset", "0"], ["width", "100%"], ["height", "100%"],
+          ["display", "block"], ["visibility", "visible"], ["opacity", "1"],
+          ["pointer-events", "none"], ["overflow", "hidden"],
+          ["border-radius", "var(--player-border-radius)"],
+          ["filter", "none"], ["transform", "none"], ["clip-path", "none"],
+          ["mix-blend-mode", "normal"], ["margin", "0"],
+        ];
+        const MARK_HOST = baseHost.concat([["z-index", String(Z_TOP)]]);
+        const FRAME_HOST = baseHost.concat([["z-index", "0"]]);
+        const CANVAS = [
+          ["display", "block"], ["width", "100%"], ["height", "100%"],
+          ["visibility", "visible"], ["opacity", "1"], ["filter", "none"],
+          ["transform", "none"], ["clip-path", "none"], ["mix-blend-mode", "normal"],
+        ];
+
+        function setStyle(el, rules) {
+          el.removeAttribute("style");
+          el.removeAttribute("class");
+          el.removeAttribute("hidden");
+          for (const [p, v] of rules) el.style.setProperty(p, v, "important");
+        }
+
+        function mount() {
+          setStyle(mark.host, MARK_HOST);
+          setStyle(mark.canvas, CANVAS);
+          if (mark.canvas.parentNode !== mark.root) mark.root.appendChild(mark.canvas);
+          if (mark.host.parentNode !== wrapper) wrapper.appendChild(mark.host);
+          if (frame) {
+            setStyle(frame.host, FRAME_HOST);
+            setStyle(frame.canvas, CANVAS);
+            if (frame.canvas.parentNode !== frame.root) frame.root.appendChild(frame.canvas);
+            if (frame.host.parentNode !== wrapper || frame.host.previousElementSibling !== video) {
+              wrapper.insertBefore(frame.host, video.nextSibling);
+            }
+          }
+        }
+
+        function hideVideo() {
+          video.style.setProperty("opacity", "0", "important");
+          video.style.setProperty("visibility", "visible", "important");
+        }
+        function unhideVideo() {
+          video.style.removeProperty("opacity");
+          video.style.removeProperty("visibility");
+        }
+
+        function resize() {
+          const r = rect(mark.host);
+          dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
+          const w = Math.max(1, Math.round(r.width * dpr));
+          const h = Math.max(1, Math.round(r.height * dpr));
+          for (const layer of [mark, frame]) {
+            if (!layer) continue;
+            if (layer.canvas.width !== w || layer.canvas.height !== h) {
+              layer.canvas.width = w;
+              layer.canvas.height = h;
+              tile = null;
+              frameDirty = true;
+            }
+          }
+          videoFit = css(video).objectFit || "contain";
+        }
+
+        mount();
+        const resizeObserver = new N.ResizeObserver(resize);
+        resizeObserver.observe(mark.host);
+        resize();
+
+        // ── Motion: drift + bounce, random jump every 8–20 s ──────────────────
+        // A fixed crop or blur box never covers the label for long.
+        const motion = {
+          x: Math.random(), y: Math.random(),
+          vx: (Math.random() < 0.5 ? -1 : 1) * (0.03 + Math.random() * 0.03),
+          vy: (Math.random() < 0.5 ? -1 : 1) * (0.03 + Math.random() * 0.03),
+          nextJump: performance.now() + 8000 + Math.random() * 12000,
+          last: performance.now(),
+        };
+        function step(now) {
+          const dt = Math.min(0.1, (now - motion.last) / 1000);
+          motion.last = now;
+          motion.x += motion.vx * dt;
+          motion.y += motion.vy * dt;
+          if (motion.x < 0 || motion.x > 1) { motion.vx = -motion.vx; motion.x = clamp(motion.x, 0, 1); }
+          if (motion.y < 0 || motion.y > 1) { motion.vy = -motion.vy; motion.y = clamp(motion.y, 0, 1); }
+          if (now >= motion.nextJump) {
+            motion.x = Math.random();
+            motion.y = Math.random();
+            motion.nextJump = now + 8000 + Math.random() * 12000;
+          }
+        }
+
+        // ── Drawing ───────────────────────────────────────────────────────────
+        // Faint diagonal tiling over the whole frame: survives cropping the label.
+        function buildTile() {
+          const t = document.createElement("canvas");
+          t.width = Math.round(260 * dpr);
+          t.height = Math.round(156 * dpr);
+          const tc = t.getContext("2d");
+          tc.translate(t.width / 2, t.height / 2);
+          tc.rotate(-Math.PI / 7);
+          tc.font = `500 ${Math.round(13 * dpr)}px ${FONT}`;
+          tc.textAlign = "center";
+          tc.textBaseline = "middle";
+          tc.fillStyle = "#ffffff";
+          call(N.fillText, tc, `${config.text} · ${session}`, 0, 0);
+          tile = call(N.createPattern, mark.ctx, t, "repeat");
+        }
+
+        function fitBox(cw, ch) {
+          const vw = video.videoWidth, vh = video.videoHeight;
+          if (videoFit === "fill" || !vw || !vh) return { x: 0, y: 0, w: cw, h: ch };
+          const s = videoFit === "cover" ? Math.max(cw / vw, ch / vh) : Math.min(cw / vw, ch / vh);
+          return { x: (cw - vw * s) / 2, y: (ch - vh * s) / 2, w: vw * s, h: vh * s };
+        }
+
+        // Paints a frame only when the video has a new one (or the size changed),
+        // so a stalled live stream keeps its last picture instead of going black.
+        function paintFrame() {
+          if (!frame || video.readyState < 2 || !video.videoWidth) return;
+          if (!frameDirty && video.currentTime === lastFrameTime) return;
+          const { canvas, ctx } = frame;
+          ctx.fillStyle = "#000000";
+          call(N.fillRect, ctx, 0, 0, canvas.width, canvas.height);
+          const b = fitBox(canvas.width, canvas.height);
+          call(N.drawImage, ctx, video, b.x, b.y, b.w, b.h);
+          lastFrameTime = video.currentTime;
+          frameDirty = false;
+          if (!hasFrame) {
+            hasFrame = true;
+            hideVideo();
+          }
+        }
+
+        function paintLabel() {
+          const { canvas, ctx } = mark;
+          const cw = canvas.width, ch = canvas.height;
+          const fontPx = Math.max(12 * dpr, Math.round(ch * 0.032));
+          const lines = [config.text, config.showTime ? `${utcClock(new Date())} · ${session}` : session];
+          ctx.font = `600 ${fontPx}px ${FONT}`;
+          ctx.textBaseline = "top";
+          ctx.textAlign = "left";
+          const lineH = Math.round(fontPx * 1.25);
+          const w = Math.max(...lines.map((l) => call(N.measureText, ctx, l).width));
+          const h = lineH * lines.length;
+          const x = Math.round(motion.x * Math.max(0, cw - w - fontPx) + fontPx / 2);
+          const y = Math.round(motion.y * Math.max(0, ch - h - fontPx) + fontPx / 2);
+          label = { x, y, w: Math.ceil(w), h };
+          ctx.globalAlpha = config.opacity;
+          ctx.lineJoin = "round";
+          ctx.lineWidth = Math.max(2, fontPx * 0.14);
+          ctx.strokeStyle = "rgba(0,0,0,0.55)";
+          ctx.fillStyle = "#ffffff";
+          lines.forEach((line, i) => {
+            call(N.strokeText, ctx, line, x, y + i * lineH);
+            call(N.fillText, ctx, line, x, y + i * lineH);
+          });
+          ctx.globalAlpha = 1;
+        }
+
+        function paintBlocked() {
+          const { canvas, ctx } = mark;
+          const cw = canvas.width, ch = canvas.height;
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = "#000000";
+          call(N.fillRect, ctx, 0, 0, cw, ch);
+          const f = Math.max(14 * dpr, Math.round(ch * 0.045));
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillStyle = "#ffffff";
+          ctx.font = `600 ${f}px ${FONT}`;
+          call(N.fillText, ctx, "Playback stopped", cw / 2, ch / 2 - f);
+          ctx.fillStyle = "rgba(255,255,255,0.75)";
+          ctx.font = `400 ${Math.round(f * 0.55)}px ${FONT}`;
+          call(N.fillText, ctx, `Watermark tampering detected (${blockReason}). Reload to continue.`, cw / 2, ch / 2 + f * 0.4);
+          call(N.fillText, ctx, `Session ${session}`, cw / 2, ch / 2 + f * 1.3);
+        }
+
+        function render(now) {
+          if (destroyed) return;
+          rafId = call(N.requestAnimationFrame, window, render);
+          lastDraw = now;
+          const { canvas, ctx } = mark;
+          call(N.clearRect, ctx, 0, 0, canvas.width, canvas.height);
+          if (blocked) return paintBlocked();
+
+          step(now);
+          if (mode === "composite") {
+            try {
+              paintFrame();
+            } catch (e) {
+              // drawImage refused the video (protected or broken media):
+              // show the raw video with the overlay rather than a black frame.
+              mode = "overlay";
+              unhideVideo();
+              frame && frame.host.remove();
+            }
+          }
+          if (!tile) buildTile();
+          if (tile) {
+            ctx.globalAlpha = config.opacity * 0.3;
+            ctx.fillStyle = tile;
+            call(N.fillRect, ctx, 0, 0, canvas.width, canvas.height);
+            ctx.globalAlpha = 1;
+          }
+          paintLabel();
+        }
+
+        // ── Reporting ─────────────────────────────────────────────────────────
+        function emit(name, detail) {
+          player.dispatchEvent(new CustomEvent(name, { detail, bubbles: true, composed: true }));
+        }
+        function report(event, reason) {
+          if (!config.reportUrl || !N.sendBeacon) return;
+          try {
+            call(N.sendBeacon, navigator, config.reportUrl, JSON.stringify({
+              event, reason, session, tamperCount,
+              playbackId: player.getAttribute("playback-id"),
+              streamType: player.getAttribute("stream-type"),
+              watermark: config.text,
+              at: new Date().toISOString(),
+            }));
+          } catch (e) { /* best effort; enforcement never depends on it */ }
+        }
+
+        // ── Enforcement ───────────────────────────────────────────────────────
+        function enforcePause() {
+          if (blocked) { try { video.pause(); } catch (e) { } }
+        }
+        function block(reason) {
+          if (blocked) return;
+          blocked = true;
+          blockReason = reason;
+          enforcePause();
+          try { player.hls && player.hls.stopLoad(); } catch (e) { }
+          emit("fp:watermark:blocked", { reason, session });
+        }
+        function restoreNatives() {
+          for (const key of GUARDED) {
+            if (C2D[key] !== N[key]) { try { C2D[key] = N[key]; } catch (e) { } }
+          }
+        }
+        function heal() {
+          restoreNatives();
+          for (const [a, v] of snapshot) {
+            if (player.getAttribute(a) === v) continue;
+            v === null ? player.removeAttribute(a) : player.setAttribute(a, v);
+          }
+          mount();
+          if (mode === "composite" && hasFrame) hideVideo();
+          video.disablePictureInPicture = true;
+          video.disableRemotePlayback = true;
+        }
+        // Hard: the mark was hidden, covered, altered or bypassed.
+        function onTamper(reason) {
+          tamperCount += 1;
+          heal();
+          emit("fp:watermark:tamper", { reason, count: tamperCount, session });
+          report("tamper", reason);
+          if (config.onTamper === "stop") block(reason);
+        }
+        // Soft: an escape route was attempted and refused; playback continues.
+        function onPrevented(reason) {
+          emit("fp:watermark:prevented", { reason, session });
+          report("prevented", reason);
+        }
+
+        // ── Integrity checks ──────────────────────────────────────────────────
+        function altered(s) {
+          return s.display === "none" ||
+            s.visibility !== "visible" ||
+            parseFloat(s.opacity) < 0.99 ||
+            s.filter !== "none" ||
+            s.transform !== "none" ||
+            s.clipPath !== "none" ||
+            s.mixBlendMode !== "normal" ||
+            (s.maskImage && s.maskImage !== "none") ||
+            (s.webkitMaskImage && s.webkitMaskImage !== "none");
+        }
+
+        function findViolation() {
+          for (const key of GUARDED) if (C2D[key] !== N[key]) return "native_patched";
+          for (const [a, v] of snapshot) if (player.getAttribute(a) !== v) return "config_changed";
+
+          if (video.parentElement !== wrapper) return "video_moved";
+          if (!mark.host.isConnected || mark.host.parentNode !== wrapper) return "mark_removed";
+          if (mark.canvas.parentNode !== mark.root) return "mark_canvas_removed";
+          const ms = css(mark.host);
+          if (altered(ms)) return "mark_hidden";
+          if (ms.position !== "absolute" || ms.zIndex !== String(Z_TOP)) return "mark_moved";
+          if (altered(css(mark.canvas))) return "mark_canvas_hidden";
+
+          const wr = rect(wrapper), hr = rect(mark.host);
+          if (wr.width > 0 && wr.height > 0 &&
+            (hr.width < wr.width * 0.95 || hr.height < wr.height * 0.95 ||
+              Math.abs(hr.left - wr.left) > 2 || Math.abs(hr.top - wr.top) > 2)) return "mark_resized";
+
+          // Anything stacked at or above the mark inside the player covers it.
+          for (const child of wrapper.children) {
+            if (child === mark.host || (frame && child === frame.host)) continue;
+            const z = parseInt(css(child).zIndex, 10);
+            if (Number.isFinite(z) && z >= Z_TOP) return "mark_covered";
+          }
+
+          if (mode === "composite" && frame && hasFrame) {
+            if (!frame.host.isConnected || frame.host.parentNode !== wrapper) return "frame_removed";
+            if (frame.canvas.parentNode !== frame.root) return "frame_canvas_removed";
+            if (altered(css(frame.host)) || altered(css(frame.canvas))) return "frame_hidden";
+            const vs = css(video);
+            if (vs.display !== "none" && vs.visibility === "visible" && parseFloat(vs.opacity) > 0.01) {
+              return "video_unhidden";
+            }
+          }
+
+          if (document.visibilityState === "visible" && !video.paused &&
+            performance.now() - lastDraw > STALL_MS) return "render_stalled";
+
+          if (player.currentCastSession) return "cast_active";
+
+          // The label pixels must be clearly stronger than the faint tiling under
+          // them. Catches a draw path that was neutralised some other way.
+          if (probeEnabled && !blocked && label.w > 0) {
+            try {
+              const d = call(N.getImageData, mark.ctx, label.x, label.y, Math.max(1, label.w), Math.max(1, label.h)).data;
+              let max = 0;
+              for (let i = 3; i < d.length; i += 16) if (d[i] > max) max = d[i];
+              if (max < config.opacity * 255 * 0.6) return "mark_not_painted";
+            } catch (e) {
+              probeEnabled = false;
+            }
+          }
+          return null;
+        }
+
+        function runCheck() {
+          checkQueued = false;
+          if (destroyed) return;
+          // Removing the whole player ends playback; nothing left to protect.
+          if (!player.isConnected) return destroy();
+          hideEscapeButtons();
+          if (!video.disablePictureInPicture) {
+            video.disablePictureInPicture = true;
+            onPrevented("pip_reenabled");
+          }
+          const v = findViolation();
+          if (v && v !== activeViolation) onTamper(v);
+          activeViolation = v;
+        }
+        function scheduleCheck() {
+          if (checkQueued || destroyed) return;
+          checkQueued = true;
+          queueMicrotask(runCheck);
+        }
+
+        const watched = [
+          [wrapper, { childList: true }],
+          [mark.host, { attributes: true }],
+          [mark.root, { childList: true, subtree: true, attributes: true }],
+          [video, { attributes: true, attributeFilter: ["style", "class", "hidden"] }],
+          [player, { attributes: true, attributeFilter: CONFIG_ATTRS }],
+        ];
+        if (frame) {
+          watched.push([frame.host, { attributes: true }]);
+          watched.push([frame.root, { childList: true, subtree: true, attributes: true }]);
+        }
+        const observers = watched.map(([target, opts]) => {
+          const mo = new N.MutationObserver(scheduleCheck);
+          mo.observe(target, opts);
+          return mo;
+        });
+
+        // ── Escape routes ─────────────────────────────────────────────────────
+        // PiP, AirPlay/Chromecast and iOS native fullscreen all show the bare
+        // <video> outside the player, i.e. without the mark.
+        video.disablePictureInPicture = true;
+        video.disableRemotePlayback = true;
+        video.setAttribute("x-webkit-airplay", "deny");
+        video.setAttribute("playsinline", "");
+        video.setAttribute("webkit-playsinline", "");
+        // The player re-shows its buttons on layout changes, so this re-runs every check.
+        function hideEscapeButtons() {
+          for (const b of [player.pipButton, player.castButton]) {
+            if (b && b.style.getPropertyValue("display") !== "none") {
+              b.style.setProperty("display", "none", "important");
+            }
+          }
+        }
+        hideEscapeButtons();
+        // captureStream hands out unmarked frames. Shadowed on the instance; a call
+        // through HTMLMediaElement.prototype is still possible (stated limit).
+        for (const key of ["captureStream", "mozCaptureStream"]) {
+          try {
+            Object.defineProperty(video, key, {
+              configurable: false,
+              value: () => {
+                onTamper("capture_stream");
+                throw new DOMException("Not allowed", "NotAllowedError");
+              },
+            });
+          } catch (e) { }
+        }
+
+        const onEnterPip = () => {
+          document.exitPictureInPicture && document.exitPictureInPicture().catch(() => { });
+          onPrevented("pip");
+        };
+        const onIosFullscreen = () => {
+          try { video.webkitExitFullscreen && video.webkitExitFullscreen(); } catch (e) { }
+          onPrevented("ios_native_fullscreen");
+        };
+        const onNewFrame = () => { frameDirty = true; };
+
+        const listeners = [
+          [video, "play", enforcePause, true],
+          [video, "playing", enforcePause, true],
+          [video, "enterpictureinpicture", onEnterPip, false],
+          [video, "webkitbeginfullscreen", onIosFullscreen, false],
+          [video, "loadeddata", onNewFrame, false],
+          [video, "seeked", onNewFrame, false],
+          [video, "resize", onNewFrame, false],
+          [document, "visibilitychange", scheduleCheck, false],
+        ];
+        for (const [t, type, fn, cap] of listeners) t.addEventListener(type, fn, cap);
+
+        function destroy() {
+          if (destroyed) return;
+          destroyed = true;
+          call(N.cancelAnimationFrame, window, rafId);
+          call(N.clearInterval, window, checkTimer);
+          resizeObserver.disconnect();
+          observers.forEach((mo) => mo.disconnect());
+          for (const [t, type, fn, cap] of listeners) t.removeEventListener(type, fn, cap);
+          mark.host.remove();
+          frame && frame.host.remove();
+        }
+
+        rafId = call(N.requestAnimationFrame, window, render);
+        checkTimer = call(N.setInterval, window, runCheck, CHECK_MS);
+        report("start");
+        emit("fp:watermark:start", { session, mode });
+      }
+
+      // Exposes attach() only: there is deliberately no stop/disable handle.
+      Object.defineProperty(window, "FastPixLiveWatermark", {
+        value: Object.freeze({ attach }),
+        writable: false,
+        configurable: false,
+      });
+    })();
+  </script>
+
+  <script defer src="https://cdn.jsdelivr.net/npm/@fastpix/fp-player@1.0.24"></script>
+
+  <style>
+    :root {
+      --bg: #ffffff;
+      --fg: #111111;
+      --muted: #555555;
+      --line: #e4e4e7;
+      --panel: #fafafa;
+      --accent: #2563eb;
+      --bad: #b91c1c;
+      --warn: #a16207;
+      --good: #15803d;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0b0b0c;
+        --fg: #ececec;
+        --muted: #a1a1aa;
+        --line: #27272a;
+        --panel: #141416;
+        --accent: #60a5fa;
+        --bad: #f87171;
+        --warn: #fbbf24;
+        --good: #4ade80;
+      }
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--fg);
+      max-width: 980px;
+      margin: 20px auto;
+      padding: 0 16px;
+    }
+
+    h1 { font-size: 1.25rem; margin: 0 0 6px; }
+    h2 { font-size: 1rem; margin: 20px 0 8px; }
+    .hint { font-size: 14px; color: var(--muted); line-height: 1.55; margin: 0 0 14px; }
+    code { font-size: 12px; background: var(--panel); border: 1px solid var(--line); padding: 1px 5px; border-radius: 4px; }
+
+    form {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 10px;
+      padding: 12px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--panel);
+    }
+
+    label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+    input, select, button { font: inherit; font-size: 14px; }
+    input, select { padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); }
+    button { padding: 7px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); cursor: pointer; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    form button { align-self: end; }
+
+    #stage { margin-top: 14px; aspect-ratio: 16 / 9; background: #000; border-radius: 8px; overflow: hidden; }
+    #stage fastpix-player { width: 100%; height: 100%; display: block; }
+
+    .attacks { display: flex; flex-wrap: wrap; gap: 8px; }
+
+    #log {
+      margin-top: 8px;
+      height: 220px;
+      overflow: auto;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--panel);
+      font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+      padding: 8px 10px;
+    }
+
+    .tamper { color: var(--bad); }
+    .blocked { color: var(--bad); font-weight: 700; }
+    .prevented { color: var(--warn); }
+    .start { color: var(--good); }
+  </style>
+</head>
+
+<body>
+  <h1>Live dynamic watermark</h1>
+  <p class="hint">
+    A moving, per-viewer watermark with tamper detection, added from the page around an unmodified
+    <code>&lt;fastpix-player&gt;</code>. In production, <code>watermark-text</code> must come from your server
+    for the signed-in viewer, never from user input.
+  </p>
+
+  <form id="config">
+    <label>Playback ID <input name="playbackId" value="2125094c-db43-4748-90e1-18539f2ccf98" required /></label>
+    <label>Stream type
+      <select name="streamType">
+        <option value="live-stream">live-stream</option>
+        <option value="on-demand">on-demand</option>
+      </select>
+    </label>
+    <label>Viewer (watermark text) <input name="text" value="viewer@example.com" required /></label>
+    <label>Mode
+      <select name="mode">
+        <option value="composite">composite</option>
+        <option value="overlay">overlay</option>
+      </select>
+    </label>
+    <label>On tamper
+      <select name="onTamper">
+        <option value="stop">stop</option>
+        <option value="report">report</option>
+      </select>
+    </label>
+    <label>Opacity <input name="opacity" type="number" min="0.15" max="0.9" step="0.05" value="0.4" /></label>
+    <label>DRM token (forces overlay) <input name="drmToken" placeholder="optional" /></label>
+    <button class="primary" type="submit">Load player</button>
+  </form>
+
+  <div id="stage"></div>
+
+  <h2>Tamper lab</h2>
+  <p class="hint">Each button does what an attacker would do from DevTools. With <code>On tamper: stop</code> the
+    first hit stops playback; switch to <code>report</code> to try them all, then reload the player.</p>
+  <div class="attacks">
+    <button data-attack="hideMark">Hide the mark</button>
+    <button data-attack="fadeMark">Fade the mark to 0</button>
+    <button data-attack="removeMark">Remove the mark</button>
+    <button data-attack="coverMark">Cover the mark</button>
+    <button data-attack="unhideVideo">Un-hide raw video</button>
+    <button data-attack="hideFrame">Hide frame layer</button>
+    <button data-attack="patchFillText">No-op fillText</button>
+    <button data-attack="changeText">Edit watermark-text</button>
+    <button data-attack="pip">Picture-in-picture</button>
+    <button data-attack="captureStream">captureStream()</button>
+  </div>
+
+  <h2>Events</h2>
+  <div id="log"></div>
+
+  <script>
+    const stage = document.getElementById("stage");
+    const logEl = document.getElementById("log");
+    let player = null;
+
+    function log(cls, text) {
+      const line = document.createElement("div");
+      line.className = cls;
+      line.textContent = `${new Date().toLocaleTimeString()}  ${text}`;
+      logEl.prepend(line);
+    }
+
+    for (const name of ["start", "tamper", "prevented", "blocked"]) {
+      document.addEventListener(`fp:watermark:${name}`, (e) => log(name, `${name} ${JSON.stringify(e.detail)}`));
+    }
+
+    document.getElementById("config").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      await customElements.whenDefined("fastpix-player");
+      stage.replaceChildren();
+      player = document.createElement("fastpix-player");
+      player.setAttribute("playback-id", f.get("playbackId"));
+      player.setAttribute("stream-type", f.get("streamType"));
+      player.setAttribute("auto-play", "");
+      if (f.get("drmToken")) player.setAttribute("drm-token", f.get("drmToken"));
+      player.setAttribute("watermark-text", f.get("text"));
+      player.setAttribute("watermark-mode", f.get("mode"));
+      player.setAttribute("watermark-opacity", f.get("opacity"));
+      player.setAttribute("watermark-on-tamper", f.get("onTamper"));
+      stage.appendChild(player);
+      try {
+        await FastPixLiveWatermark.attach(player);
+      } catch (err) {
+        log("tamper", `attach failed: ${err.message}`);
+      }
+    });
+
+    // What an attacker sees: an open player shadow root and two unnamed divs.
+    function layers() {
+      const root = player?.shadowRoot;
+      const video = root?.querySelector("video");
+      const wrapper = video?.parentElement;
+      const divs = wrapper ? [...wrapper.children] : [];
+      return {
+        video,
+        wrapper,
+        mark: divs.find((d) => getComputedStyle(d).zIndex === "2147483000"),
+        frame: video?.nextElementSibling,
+      };
+    }
+
+    const attacks = {
+      hideMark: () => layers().mark?.style.setProperty("display", "none", "important"),
+      fadeMark: () => layers().mark?.style.setProperty("opacity", "0", "important"),
+      removeMark: () => layers().mark?.remove(),
+      coverMark: () => {
+        const cover = document.createElement("div");
+        cover.style.cssText = "position:absolute;inset:0;z-index:2147483647;background:#000";
+        layers().wrapper?.appendChild(cover);
+      },
+      unhideVideo: () => layers().video?.style.setProperty("opacity", "1", "important"),
+      hideFrame: () => layers().frame?.style.setProperty("display", "none", "important"),
+      patchFillText: () => { CanvasRenderingContext2D.prototype.fillText = function () { }; },
+      changeText: () => player?.setAttribute("watermark-text", "someone-else"),
+      pip: () => layers().video?.requestPictureInPicture().catch((e) => log("prevented", `PiP refused: ${e.message}`)),
+      captureStream: () => {
+        try { layers().video?.captureStream(); } catch (e) { log("prevented", `captureStream refused: ${e.message}`); }
+      },
+    };
+
+    document.querySelector(".attacks").addEventListener("click", (e) => {
+      const name = e.target?.dataset?.attack;
+      if (!name) return;
+      if (!player) return log("prevented", "Load a player first");
+      log("", `attack: ${name}`);
+      attacks[name]();
+    });
+  </script>
+</body>
+
+</html>
