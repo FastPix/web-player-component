@@ -78,6 +78,17 @@ function initPlaylistControls(context: any) {
       "playlistNextButtonDisabledByCSS",
       shouldDisableNext
     );
+
+    // Compact layout shifts its centre row to fill a hidden button's slot;
+    // keep that in step whenever the buttons change, not only on resize.
+    context.mobileControls?.classList.toggle(
+      "prevButtonDisabledMobile",
+      shouldDisablePrev
+    );
+    context.mobileControls?.classList.toggle(
+      "nextButtonDisabledMobile",
+      shouldDisableNext
+    );
   };
 
   // Initial call

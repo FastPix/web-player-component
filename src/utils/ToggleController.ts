@@ -6,6 +6,8 @@ import { changeSubtitleTrack, disableAllSubtitles } from "./SubtitleHandler";
 import {
   hideInitControls,
   hideLoader,
+  hideLoaderWhenIdle,
+  showInitControls,
   showInitialControls,
   showLoader,
   hideMenus,
@@ -174,67 +176,62 @@ function localPlayerLogic(
   streamType: string | null
 ) {
   initializeControlsAfterPlayClick(context);
-  if (context.isLoading) return;
-  if (context.video.paused) {
-    if (!context.initialPlayClick) {
-      showLoader(context);
-      hideInitControls(context);
-    }
-    if (context.video.readyState >= 3) {
-      context.video
-        .play()
-        .then(() => {
-          hideLoader(context);
-          context.initialPlayClick = true;
-          showInitialControls(
-            context,
-            context.video.offsetWidth,
-            playbackId,
-            thumbnailUrlFinal,
-            streamType
-          );
-        })
-        .catch((error: { message: any }) => {
-          console.error("Error playing video:", error.message, error);
-          hideLoader(context);
-        });
-    } else {
-      context.video.addEventListener(
-        "canplay",
-        () => {
-          context.video
-            .play()
-            .then(() => {
-              hideLoader(context);
-              context.initialPlayClick = true;
-              showInitialControls(
-                context,
-                context.video.offsetWidth,
-                playbackId,
-                context.thumbnailUrlFinal,
-                streamType
-              );
-            })
-            .catch((error: { message: any }) => {
-              console.error(
-                "Error playing video after canplay:",
-                error.message,
-                error
-              );
-              hideLoader(context);
-            });
-        },
-        { once: true }
-      );
-    }
-    context.playPauseButton.innerHTML = PauseIcon;
-  } else {
+  ensureCanplayControlsListener(context, playbackId, streamType);
+
+  if (!context.video.paused) {
     context.video.pause();
     context.playPauseButton.innerHTML = PlayIcon;
+    return;
   }
+
+  if (!context.initialPlayClick) hideInitControls(context);
+  // Call play() now, inside the click, whatever the readyState. The browser
+  // starts as soon as it has data, and the click still counts as a user
+  // gesture. Deferring play() to `canplay` on a slow network lets that gesture
+  // expire (unmuted play is then refused) and leaves a frame with no loader,
+  // no play button and no controls.
+  context.awaitingPlayback = true;
+  if (context.video.readyState < 3) showLoader(context);
+  context.playPauseButton.innerHTML = PauseIcon;
+
+  context.video
+    .play()
+    .then(() => {
+      hideLoader(context);
+      context.initialPlayClick = true;
+      showInitialControls(
+        context,
+        context.video.offsetWidth,
+        playbackId,
+        thumbnailUrlFinal ?? context.thumbnailUrlFinal,
+        streamType
+      );
+    })
+    .catch((error: any) => {
+      // AbortError: a pause or a new source interrupted this play(); whoever
+      // did that owns the UI now.
+      if (error?.name === "AbortError") return;
+      console.error("Error playing video:", error?.message, error);
+      context.awaitingPlayback = false;
+      hideLoader(context);
+      context.playPauseButton.innerHTML = PlayIcon;
+      // Never strand the viewer on a bare frame: bring the play button back.
+      if (!context.initialPlayClick) showInitControls(context);
+    });
+}
+
+// Registered once. It used to be added on every play/pause click, so each
+// click stacked another permanent canplay listener.
+function ensureCanplayControlsListener(
+  context: any,
+  playbackId: string | null,
+  streamType: string | null
+) {
+  if (context.__fpCanplayControlsBound) return;
+  context.__fpCanplayControlsBound = true;
   context.video.addEventListener("canplay", () => {
     context.isLoading = false;
-    if (isDurationAvailable(context)) hideLoader(context);
+    if (isDurationAvailable(context)) hideLoaderWhenIdle(context);
     if (context.initialPlayClick) {
       showInitialControls(
         context,

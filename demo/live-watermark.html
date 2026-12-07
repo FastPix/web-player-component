@@ -240,6 +240,8 @@
               layer.canvas.height = h;
               tile = null;
               frameDirty = true;
+              // Resizing clears the canvas: the pixel check waits for the next paint.
+              label = { x: 0, y: 0, w: 0, h: 0 };
             }
           }
           videoFit = css(video).objectFit || "contain";
@@ -542,6 +544,11 @@
           [video, { attributes: true, attributeFilter: ["style", "class", "hidden"] }],
           [player, { attributes: true, attributeFilter: CONFIG_ATTRS }],
         ];
+        // The player re-shows its PiP button on layout changes (style.display = "").
+        // Watching the buttons re-hides them in the same microtask, before they paint.
+        for (const b of [player.pipButton, player.castButton]) {
+          if (b) watched.push([b, { attributes: true, attributeFilter: ["style", "class"] }]);
+        }
         if (frame) {
           watched.push([frame.host, { attributes: true }]);
           watched.push([frame.root, { childList: true, subtree: true, attributes: true }]);
@@ -560,7 +567,8 @@
         video.setAttribute("x-webkit-airplay", "deny");
         video.setAttribute("playsinline", "");
         video.setAttribute("webkit-playsinline", "");
-        // The player re-shows its buttons on layout changes, so this re-runs every check.
+        // The player re-shows its buttons on layout changes, so this runs on every
+        // check and on every change to the buttons' style or class.
         function hideEscapeButtons() {
           for (const b of [player.pipButton, player.castButton]) {
             if (b && b.style.getPropertyValue("display") !== "none") {
@@ -592,6 +600,11 @@
           onPrevented("ios_native_fullscreen");
         };
         const onNewFrame = () => { frameDirty = true; };
+        // Offline, hls.js runs out of segment retries in seconds and the player then
+        // destroys it for good. Stop loading instead; the player restarts it when online.
+        const onOffline = () => {
+          try { player.hls && player.hls.stopLoad(); } catch (e) { }
+        };
 
         const listeners = [
           [video, "play", enforcePause, true],
@@ -602,6 +615,7 @@
           [video, "seeked", onNewFrame, false],
           [video, "resize", onNewFrame, false],
           [document, "visibilitychange", scheduleCheck, false],
+          [window, "offline", onOffline, false],
         ];
         for (const [t, type, fn, cap] of listeners) t.addEventListener(type, fn, cap);
 
@@ -724,7 +738,7 @@
   </p>
 
   <form id="config">
-    <label>Playback ID <input name="playbackId" value="2125094c-db43-4748-90e1-18539f2ccf98" required /></label>
+    <label>Playback ID <input name="playbackId" placeholder="your-playback-id" required /></label>
     <label>Stream type
       <select name="streamType">
         <option value="live-stream">live-stream</option>

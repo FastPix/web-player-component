@@ -1,0 +1,168 @@
+import { hideLoader, showLoader } from "./DomVisibilityManager";
+import { isChromecastConnected } from "./CastHandler";
+
+// Seek hold: when a playing video seeks somewhere that isn't buffered, freeze
+// the clock (playbackRate 0), keep the loader up, and restore the rate only
+// once there is media to play.
+//
+// Audio and video arrive separately (alt-audio renditions). A 4 s audio
+// segment is ~60 KB, the matching 1080p video segment ~1.6 MB, so audio lands
+// first. Left running, the element starts the clock and the audio while the
+// picture is still missing: frozen frame, sound running, then a jump when
+// video catches up. At rate 0 nothing advances and nothing is heard.
+//
+// Rate 0, not pause(): the element stays "playing", so no pause/play events
+// fire. FastPix Data (and any customer listener) sees an ordinary seek and
+// buffering, which is what actually happened. ratechange events caused by the
+// hold are not forwarded from <fastpix-player> (see shouldForwardRateChange).
+//
+// Under MSE `video.buffered` is the intersection of the audio and video
+// SourceBuffers, so "buffered at the target" means both tracks have it.
+
+/** Seconds of audio+video needed past the target before resuming. */
+const READY_AHEAD_S = 0.5;
+/** How often to re-check readiness while held. */
+const POLL_MS = 100;
+/** Stop holding after this long and let the browser stall/resume normally. */
+const MAX_HOLD_MS = 10000;
+
+interface SeekHoldState {
+  poll: ReturnType<typeof setInterval>;
+  timeout: ReturnType<typeof setTimeout>;
+  /** Rate to restore; updated if the viewer picks a speed during the hold. */
+  savedRate: number;
+}
+
+function bufferedAhead(video: HTMLVideoElement, time: number): number {
+  const ranges = video.buffered;
+  for (let i = 0; i < ranges.length; i++) {
+    if (time >= ranges.start(i) && time < ranges.end(i)) {
+      return ranges.end(i) - time;
+    }
+  }
+  return 0;
+}
+
+function requiredAhead(video: HTMLVideoElement, time: number): number {
+  const duration = video.duration;
+  // Near the end there may be less than READY_AHEAD_S left to buffer.
+  if (!Number.isFinite(duration)) return READY_AHEAD_S;
+  return Math.max(0, Math.min(READY_AHEAD_S, duration - time - 0.05));
+}
+
+function hasMediaAt(video: HTMLVideoElement, time: number): boolean {
+  const need = requiredAhead(video, time);
+  return need === 0 || bufferedAhead(video, time) >= need;
+}
+
+function isReadyToResume(video: HTMLVideoElement): boolean {
+  return (
+    !video.seeking &&
+    video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA &&
+    hasMediaAt(video, video.currentTime)
+  );
+}
+
+/** Sets the element's rate without the change reaching customer listeners. */
+function setRateSilently(context: any, rate: number): void {
+  if (context.video.playbackRate === rate) return;
+  context.__fpSilentRateChanges = (context.__fpSilentRateChanges ?? 0) + 1;
+  context.video.playbackRate = rate;
+}
+
+function releaseSeekHold(context: any): void {
+  const hold: SeekHoldState | null = context.__fpSeekHold;
+  if (!hold) return;
+  clearInterval(hold.poll);
+  clearTimeout(hold.timeout);
+  context.__fpSeekHold = null;
+  setRateSilently(context, hold.savedRate);
+  const video: HTMLVideoElement = context.video;
+  if (!video.paused && video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {
+    // `playing` may already have fired while frozen (its loader hide is
+    // skipped during a hold), so take the loader down here.
+    context.awaitingPlayback = false;
+    hideLoader(context);
+  }
+  // Otherwise (timeout, no data yet) the browser fires waiting/playing as
+  // usual and those handlers own the loader.
+}
+
+function beginSeekHold(context: any): void {
+  const video: HTMLVideoElement = context.video;
+  context.__fpSeekHold = {
+    poll: setInterval(() => {
+      if (isReadyToResume(video)) releaseSeekHold(context);
+    }, POLL_MS),
+    timeout: setTimeout(() => releaseSeekHold(context), MAX_HOLD_MS),
+    savedRate: video.playbackRate || context.defaultPlaybackRate || 1,
+  } satisfies SeekHoldState;
+  setRateSilently(context, 0);
+}
+
+function isSeekHoldActive(context: any): boolean {
+  return !!context.__fpSeekHold;
+}
+
+/** The rate the viewer chose: the real one, or the one held aside. */
+function getEffectivePlaybackRate(context: any): number {
+  const hold: SeekHoldState | null = context.__fpSeekHold;
+  return hold ? hold.savedRate : context.video.playbackRate;
+}
+
+/** Use for every viewer/API speed change so a hold doesn't swallow it. */
+function setEffectivePlaybackRate(context: any, rate: number): void {
+  const hold: SeekHoldState | null = context.__fpSeekHold;
+  if (hold) hold.savedRate = rate;
+  else context.video.playbackRate = rate;
+}
+
+/** False for ratechange events the hold caused; those stay internal. */
+function shouldForwardRateChange(context: any): boolean {
+  if (context.__fpSilentRateChanges > 0) {
+    context.__fpSilentRateChanges--;
+    return false;
+  }
+  return true;
+}
+
+function installSeekHold(context: any): void {
+  const video: HTMLVideoElement = context.video;
+
+  video.addEventListener("seeking", () => {
+    // Quality and audio-track switches seek internally and run their own
+    // pause/resume; don't interfere with them.
+    if (context.resolutionSwitching || context.__fpAudioSwitchHoldActive) {
+      return;
+    }
+    if (isChromecastConnected()) return;
+    // A paused video that seeks has nothing to keep in sync.
+    if (video.paused) return;
+
+    const held = isSeekHoldActive(context);
+    if (hasMediaAt(video, video.currentTime)) {
+      // Target already buffered (or a new seek during a hold landed in
+      // buffered media): no wait needed.
+      if (held) releaseSeekHold(context);
+      return;
+    }
+
+    context.awaitingPlayback = true;
+    showLoader(context);
+    if (!held) beginSeekHold(context);
+  });
+
+  // Viewer or API paused during the hold: it's a real pause. Restore the rate
+  // and let the normal pause handling run.
+  video.addEventListener("pause", () => releaseSeekHold(context));
+  // New source: whatever we were waiting for is gone.
+  video.addEventListener("emptied", () => releaseSeekHold(context));
+}
+
+export {
+  installSeekHold,
+  isSeekHoldActive,
+  getEffectivePlaybackRate,
+  setEffectivePlaybackRate,
+  shouldForwardRateChange,
+};

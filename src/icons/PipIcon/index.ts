@@ -1,3 +1,4 @@
-export const PipIcon: string = `<svg width="100%" height="100%" id="pipButtonSvg" viewBox="0 0 41 48" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M28.2778 22.8889H19.3889V29.5556H28.2778V22.8889ZM32.7223 31.7778V16.2C32.7223 14.9778 31.7223 14 30.5001 14H10.5001C9.27783 14 8.27783 14.9778 8.27783 16.2V31.7778C8.27783 33 9.27783 34 10.5001 34H30.5001C31.7223 34 32.7223 33 32.7223 31.7778ZM30.5001 31.8H10.5001V16.1889H30.5001V31.8Z" fill="currentColor"/>
-  <path d="M28.2778 22.8889H19.3889V29.5556H28.2778V22.8889ZM32.7223 31.7778V16.2C32.7223 14.9778 31.7223 14 30.5001 14H10.5001C9.27783 14 8.27783 14.9778 8.27783 16.2V31.7778C8.27783 33 9.27783 34 10.5001 34H30.5001C31.7223 34 32.7223 33 32.7223 31.7778ZM30.5001 31.8H10.5001V16.1889H30.5001V31.8Z" fill="currentColor"/>
-</svg>`;
+// Outline style shared by the bottom-right controls (settings, audio, captions,
+// PiP, fullscreen): 24-unit grid, 18 units of artwork including the 1.8-unit
+// stroke, which matches the weight of the filled play, seek and volume icons.
+export const PipIcon: string = `<svg width="100%" height="100%" id="pipButtonSvg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg"><rect x="3.9" y="5.25" width="16.2" height="13.5" rx="2"/><rect x="12" y="11.3" width="5.3" height="4.4" rx="0.8"/></svg>`;

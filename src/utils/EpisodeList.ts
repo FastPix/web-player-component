@@ -7,7 +7,7 @@ import {
   handleHlsQualityAndTrackSetup,
   hlsListeners,
   loadHlsFromCdn,
-  startFragPrefetchForStreamType,
+  streamTypeHlsOverrides,
 } from "./HlsManager";
 import { formatVideoDuration, getSRC, setStreamUrl } from "./index";
 import { toggleEpisodeList } from "./ToggleController";
@@ -147,7 +147,7 @@ async function changePlaybackId(newPlaybackId: string, context: any) {
       const HlsCtor = getHlsConstructor();
       context.hls = new HlsCtor({
         ...configHls,
-        startFragPrefetch: startFragPrefetchForStreamType(context.streamType),
+        ...streamTypeHlsOverrides(context.streamType),
       });
     }
 

@@ -2,6 +2,30 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.0.25]
+
+### H.265 support, smoother seeking and refreshed controls
+
+**New**
+
+- **Automatic H.264 / H.265 selection** – for videos encoded in both, the player loads only the codec the viewer's device can play, preferring H.265 for the same picture quality with less data. The quality menu lists each resolution once. DRM-protected videos use a codec the browser's DRM supports.
+- **`preferred-codec` attribute** – choose the codec yourself with `h264`, `h265` or `auto` (default). If the device can't play your choice, the player picks one that works.
+- **`videoCodecChoice` property** – shows which codec the player chose and why.
+- **Playlist descriptions** – add a `description` to a playlist item to show it in the playlist panel.
+- **More styling options** – new CSS variables: `--seekbar-height`, `--seekbar-height-hover`, `--progress-bar-buffered` and `--fp-control-color`.
+
+**Improved**
+
+- **Smoother seeking** – after jumping to a part of the video that hasn't loaded, sound and picture now start together instead of the sound playing over a frozen picture.
+- **Clearer loading** – on slow connections, the loading spinner stays visible until the video actually plays. It no longer flashes during quick quality changes.
+- **Refreshed controls** – matching icons, and a slimmer seek bar that grows on hover and is easier to click.
+- **Quality menu** – hidden when a video has only one quality. Qualities with the same resolution now show their bitrate.
+
+**Fixed**
+
+- Custom subtitles (`fastpixsubtitlecue`) no longer appear before the video is first played.
+- On small players, the centre controls stay aligned when a playlist's previous or next button is hidden.
+
 ## [1.0.24]
 
 ### Stronger Widevine protection & option to disable hover previews

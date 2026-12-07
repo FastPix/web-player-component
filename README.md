@@ -171,6 +171,7 @@ These attributes enable the creation of brand-aligned themes for a cohesive user
   - Customize playback with `default-playback-rate` and multiple `playback-rates` options for various speeds.
 
   - Manage video quality with `min-resolution`, `max-resolution`, and `resolution` and `rendition-order` options, allowing either automated or controlled playback quality adjustments.
+  - For media encoded in both H.264 and H.265, the player loads only the codec the device supports, preferring H.265. Override this with `preferred-codec` (default `auto`); see **Codec Selection** in this README.
 
 - ## Aspect ratios:
 
@@ -822,6 +823,65 @@ The `target-live-window` attribute works only when the stream-type is set to liv
 />
 ```
 
+## Codec Selection (H.264 / H.265):
+
+FastPix media can be encoded in both H.264 and H.265, with every rendition listed once per codec. The player checks which of the two the device can decode and loads only those renditions:
+
+- **Only H.264 supported** → only the H.264 renditions are loaded.
+- **Only H.265 supported** → only the H.265 renditions are loaded.
+- **Both supported** → H.265, which gives the same picture at a lower bitrate.
+- **Single-codec media**, or a variant without a `CODECS` attribute → played exactly as before.
+
+The quality menu and the quality API (`getQualityLevels()`, `setQualityLevel()`) therefore list each rendition once, and Auto (ABR) stays within one codec.
+
+### preferred-codec:
+
+Sets which codec to load when the media has both. **Default: `auto`**, which is also used when the attribute is missing or its value isn't recognized.
+
+| Value | Behavior |
+|---|---|
+| `auto` (default) | H.265 if the device supports it, otherwise H.264 |
+| `h265` or `hevc` | Prefer H.265 |
+| `h264` or `avc` | Prefer H.264 |
+
+Values are case-insensitive. If the device can't play the preferred codec, the player falls back to the automatic choice. The attribute has no effect on single-codec media.
+
+```html
+<!-- Default: the player picks the codec -->
+<fastpix-player playback-id="playback-id" />
+
+<!-- Prefer H.264 -->
+<fastpix-player playback-id="playback-id" preferred-codec="h264" />
+```
+
+### Codec selection with DRM:
+
+**DRM streams** (`drm-token` set): a browser that decodes a codec in the clear can still refuse to play it encrypted. Desktop Chrome decodes H.265, but its Widevine DRM only plays H.264. So for DRM streams the player also asks the browser's DRM (`requestMediaKeySystemAccess`, Widevine at every robustness level, or FairPlay) which codecs it accepts, and keeps H.265 only when the DRM accepts it (e.g. Safari with FairPlay). When the DRM rejects the codec that would otherwise be used, the player loads the other one and `reason` is `"drm-unsupported"`. The check starts before the manifest request and is cached for the session, so it doesn't delay startup (about 15 ms the first time in Chrome, against a 150 ms+ manifest fetch). If a stream given H.265 still fails with a fatal DRM or decode error, the player reloads it once in H.264 from the same position instead of showing an error.
+
+### Checking which codec was chosen:
+
+Once the manifest has loaded, read `videoCodecChoice` on the player element:
+
+```js
+const player = document.querySelector("fastpix-player");
+console.log(player.videoCodecChoice);
+// { family: "hvc1", available: ["hvc1", "avc1"], supported: ["hvc1", "avc1"], reason: "best-supported" }
+```
+
+`hvc1` is H.265 and `avc1` is H.264. `family` is the codec loaded, or `null` when the player didn't filter the renditions. `available` lists the codecs in the media, and `supported` the ones this device can play. DRM streams with both codecs also have `drmSupported`, the codecs the browser's DRM accepts.
+
+| `reason` | Meaning |
+|---|---|
+| `best-supported` | Automatic choice: the best codec the device supports |
+| `preferred` | The `preferred-codec` value was used |
+| `preferred-unsupported` | The device can't decode the preferred codec, so the automatic choice was used |
+| `drm-unsupported` | The device decodes the better or preferred codec, but its DRM rejects it |
+| `single-codec` | The media has only one codec, so there was nothing to choose |
+| `missing-codecs` | A variant has no recognized video codec in `CODECS`, so nothing was filtered |
+| `none-supported` | The device supports neither codec, so nothing was filtered |
+
+Browsers that play HLS natively without Media Source Extensions (older iOS Safari) choose the codec themselves, and `preferred-codec` has no effect there.
+
 ## Image Customizations:
 
 Image customization allows you to adjust the appearance of media elements such as thumbnails, posters, and spritesheets in the player.
@@ -867,10 +927,10 @@ Optional. Signs the poster and hover-preview requests when your media is private
 
 ### spritesheet-src:
 
-The `spritesheet-src` attribute overrides the host that serves the seekbar hover-preview spritesheet and the poster `thumbnail.jpg`. Defaults to `images.fastpix.io`. Accepts a bare host (e.g. `images.fastpix.co`) or a fully-qualified URL (`https://images.example.com`). Trailing slashes are ignored; if no scheme is provided, `https://` is prepended.
+The `spritesheet-src` attribute overrides the host that serves the seekbar hover-preview spritesheet and the poster `thumbnail.jpg`. Defaults to `images.fastpix.com`. Accepts a bare host (e.g. `images.example.com`) or a fully-qualified URL (`https://images.example.com`). Trailing slashes are ignored; if no scheme is provided, `https://` is prepended.
 
 ```html
-<fastpix-player playback-id="playback-id" spritesheet-src="images.fastpix.co"></fastpix-player>
+<fastpix-player playback-id="playback-id" spritesheet-src="images.example.com"></fastpix-player>
 ```
 
 ### enable-advanced-spritesheet:

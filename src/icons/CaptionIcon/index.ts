@@ -1,11 +1,4 @@
-export const CaptionIcon: string = `<svg width="100%" height="100%" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
-    <g clip-path="url(#clip0_822_31051)">
-    <path d="M7.44444 6.66675C6.1 6.66675 5 7.86675 5 9.33341V22.6667C5 24.1334 6.1 25.3334 7.44444 25.3334H24.5556C25.9 25.3334 27 24.1334 27 22.6667V9.33341C27 7.86675 25.9 6.66675 24.5556 6.66675H7.44444ZM7.44444 14.6667H11.1111V17.3334H7.44444V14.6667ZM18.4444 22.6667H7.44444V20.0001H18.4444V22.6667ZM24.5556 22.6667H20.8889V20.0001H24.5556V22.6667ZM24.5556 17.3334H13.5556V14.6667H24.5556V17.3334Z" fill="currentColor"/>
-    <path d="M7.44444 5.66675C5.46759 5.66675 4 7.39815 4 9.33341V22.6667C4 24.602 5.46759 26.3334 7.44444 26.3334H24.5556C26.5324 26.3334 28 24.602 28 22.6667V9.33341C28 7.39815 26.5324 5.66675 24.5556 5.66675H7.44444ZM8.44444 15.6667H10.1111V16.3334H8.44444V15.6667ZM17.4444 21.6667H8.44444V21.0001H17.4444V21.6667ZM23.5556 21.6667H21.8889V21.0001H23.5556V21.6667ZM23.5556 16.3334H14.5556V15.6667H23.5556V16.3334Z" stroke="black" stroke-opacity="0.15" stroke-width="0"/>
-    </g>
-    <defs>
-    <clipPath id="clip0_822_31051">
-    <rect width="32" height="32" fill="currentColor"/>
-    </clipPath>
-    </defs>
-</svg>`;
+// Outline style shared by the bottom-right controls (settings, audio, captions,
+// PiP, fullscreen): 24-unit grid, 18 units of artwork including the 1.8-unit
+// stroke, which matches the weight of the filled play, seek and volume icons.
+export const CaptionIcon: string = `<svg width="100%" height="100%" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg"><rect x="3.9" y="5.25" width="16.2" height="13.5" rx="2"/><path d="M7.3 11h2.4M12 11h4.7M7.3 14.5h5.7M15.4 14.5h1.3"/></svg>`;

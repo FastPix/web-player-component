@@ -1,4 +1,5 @@
 import { videoListeners } from "./utils/VideoListeners";
+import type { VideoCodecChoice } from "./utils/codecSelection.js";
 import { KeyBoardInputManager } from "./utils/KeyboardHandler";
 import {
   playlistButtonClickHandler,
@@ -16,6 +17,10 @@ import { PipIcon } from "./icons/PipIcon/index";
 import { FastForwardIcon } from "./icons/FastForwardIcon.ts/index";
 import { RewindIcon } from "./icons/RewindIcon/index";
 import { PlayIcon } from "./icons/PlayPauseIcon/index";
+import {
+  getEffectivePlaybackRate,
+  shouldForwardRateChange,
+} from "./utils/SeekHold";
 import { VolumeHighIcon } from "./icons/VolumeIcon/index";
 import { skeleton } from "./utils/InnerHtml";
 import { fullScreenChangeHandler } from "./utils/FullScreenChangeHandler";
@@ -45,7 +50,7 @@ import {
   teardownHlsWindowNetworkListeners,
   rebuildAudioMenuUI,
   runAfterNextPaint,
-  startFragPrefetchForStreamType,
+  streamTypeHlsOverrides,
 } from "./utils/HlsManager";
 import {
   applyQualityAuto,
@@ -145,6 +150,7 @@ function normalizePlaylistInput(playlistJson: any[]): any[] {
         nextEpisodeOverlay:
           it.nextEpisodeOverlay ?? it["next-episode-button-overlay"],
         title: it.title,
+        description: it.description,
         thumbnail: it.thumbnail,
         duration: it.duration,
       };
@@ -234,13 +240,17 @@ function updateNativeSubtitleContainer(self: any, track: TextTrack): void {
 }
 
 // Emit fastpixsubtitlecue with the current cue text/timing so external UIs can render.
+// Like the built-in container, report no cue until the first play: start-time
+// seeks while paused and would otherwise surface a cue before playback begins.
 function dispatchSubtitleCue(self: any, track: TextTrack): void {
   try {
+    const started = !!self.initialPlayClick;
     const activeText =
-      track.activeCues && track.activeCues.length > 0
+      started && track.activeCues && track.activeCues.length > 0
         ? (((track.activeCues[0] as any).text as string) ?? "")
         : "";
-    const activeCue = track.activeCues ? (track.activeCues[0] as any) : null;
+    const activeCue =
+      started && track.activeCues ? (track.activeCues[0] as any) : null;
 
     self.dispatchEvent(
       new CustomEvent("fastpixsubtitlecue", {
@@ -576,6 +586,8 @@ export class FastPixPlayer extends windowObject.HTMLElement {
   castButton?: HTMLButtonElement;
   titleElement?: HTMLDivElement | null;
   debugAttribute?: boolean | null;
+  /** Codec kept from dual-codec (H.264 + H.265) media, and why (utils/codecSelection.ts). */
+  videoCodecChoice?: VideoCodecChoice | null;
   thumbnailUrlAttribute?: string | null;
   playbackId?: string | null;
   token?: string | null;
@@ -772,11 +784,18 @@ export class FastPixPlayer extends windowObject.HTMLElement {
         if (track.kind === "subtitles" || track.kind === "captions") {
           track.mode = "hidden"; // Hide browser's native subtitles
 
-          track.addEventListener("cuechange", () => {
+          const renderCue = () => {
             // hide-native-subtitles still flows text through fastpixsubtitlecue so
             // external UIs can render even while the built-in container stays empty.
             updateNativeSubtitleContainer(this, track);
             dispatchSubtitleCue(this, track);
+          };
+          track.addEventListener("cuechange", renderCue);
+          // A cue already active before the first play (e.g. start-time) never
+          // fires cuechange again, so render it once playback starts. Deferred
+          // because `playing` fires before play() resolves and sets initialPlayClick.
+          this.video.addEventListener("playing", () => {
+            if (track.mode !== "disabled") setTimeout(renderCue, 0);
           });
         }
       }
@@ -1022,7 +1041,8 @@ export class FastPixPlayer extends windowObject.HTMLElement {
   }
 
   get playbackRate() {
-    return this.video ? this.video.playbackRate : 1;
+    // A seek hold parks the element at rate 0; report the viewer's rate.
+    return this.video ? getEffectivePlaybackRate(this) : 1;
   }
 
   get controls() {
@@ -1510,6 +1530,8 @@ export class FastPixPlayer extends windowObject.HTMLElement {
   }
 
   handleVideoEvent(event: { type: string }) {
+    // Rate changes made by the seek hold are internal, not a speed change.
+    if (event.type === "ratechange" && !shouldForwardRateChange(this)) return;
     this.dispatchEvent(
       new CustomEvent(event.type, {
         detail: event,
@@ -1597,7 +1619,7 @@ export class FastPixPlayer extends windowObject.HTMLElement {
         const HlsCtor = getHlsConstructor();
         this.config = {
           ...this.config,
-          startFragPrefetch: startFragPrefetchForStreamType(this.streamType),
+          ...streamTypeHlsOverrides(this.streamType),
         };
         this.hls = new HlsCtor(this.config);
         hlsListeners(this);

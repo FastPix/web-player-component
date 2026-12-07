@@ -42,6 +42,8 @@ interface FastPixPlayerAttributes extends React.HTMLAttributes<HTMLElement> {
   "min-resolution"?: string;
   "max-resolution"?: string;
   "rendition-order"?: string;
+  /** "h264" | "avc" | "h265" | "hevc" | "auto" (default): codec to load from dual-codec media. */
+  "preferred-codec"?: "h264" | "avc" | "h265" | "hevc" | "auto" | (string & {});
 
   // UI & theming
   theme?: "shoppable-video-player" | "shoppable-shorts" | (string & {});

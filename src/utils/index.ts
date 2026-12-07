@@ -399,6 +399,13 @@ function renderPlaylistPanel(context: any) {
 
     info.appendChild(title);
 
+    if (ep.description) {
+      const desc = document.createElement("div");
+      desc.className = "desc";
+      desc.textContent = ep.description;
+      info.appendChild(desc);
+    }
+
     // Conditionally add duration
     if (ep.duration) {
       const duration = document.createElement("div");

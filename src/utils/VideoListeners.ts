@@ -10,7 +10,12 @@ import {
   ensureChaptersLoaded,
   updateChapterMarkers,
 } from "./ChaptersHandlers";
-import { hideLoader, hideMenus, showLoader } from "./DomVisibilityManager";
+import {
+  hideLoader,
+  hideLoaderWhenIdle,
+  hideMenus,
+  showLoader,
+} from "./DomVisibilityManager";
 import {
   adjustCurrentTimeBy,
   isChromeBrowser,
@@ -39,6 +44,11 @@ import {
 } from "./CastHandler";
 import { hideError } from "./ErrorElement";
 import { cleanupOverlayAndControls } from "./ShoppableVideo";
+import {
+  installSeekHold,
+  isSeekHoldActive,
+  setEffectivePlaybackRate,
+} from "./SeekHold";
 
 // Returns the track currently marked as active, or null when none/invalid.
 function findCurrentTrack(tracks: any): any {
@@ -194,6 +204,7 @@ function updateNextEpisodeVisibility(context: any, currentTime: number): void {
 const videoListeners = (context: any) => {
   if (context) {
     context.isWaitingForKey = false;
+    installSeekHold(context);
     context.video.addEventListener("loadedmetadata", () => {
       removeCastButtonIfNonChrome(context);
       preloadSubtitles(context);
@@ -262,6 +273,8 @@ const videoListeners = (context: any) => {
     });
 
     context.video.addEventListener("pause", () => {
+      // Nobody is waiting on playback any more; data events may hide the loader.
+      context.awaitingPlayback = false;
       if (isChromecastConnected()) {
         controlCastMedia("pause", context);
       } else if (!context.__fpAudioSwitchHoldActive) {
@@ -296,6 +309,7 @@ const videoListeners = (context: any) => {
     context.video.addEventListener("waiting", () => {
       context.isLoading = true;
       context.isBuffering = true;
+      context.awaitingPlayback = true;
       showLoader(context);
       // Do NOT disable play/pause button; allow user to interrupt buffering/hotspot waits
       context.playPauseButton.disabled = false;
@@ -333,21 +347,15 @@ const videoListeners = (context: any) => {
     });
 
     context.video.addEventListener("playing", () => {
+      context.isBuffering = false;
       if (context.isError) {
         hideError(context);
       }
-      if (isDurationAvailable(context)) {
-        hideLoader(context);
-      }
-      if (
-        !context.video.paused &&
-        context.video.readyState >= 2 &&
-        isDurationAvailable(context)
-      ) {
-        hideLoader(context);
-      }
-      if (!context.isBuffering && isDurationAvailable(context)) {
-        hideLoader(context);
+      // During a seek hold `playing` can fire while the clock is still frozen
+      // at rate 0; the hold takes the loader down when it restores the rate.
+      if (!isSeekHoldActive(context)) {
+        context.awaitingPlayback = false;
+        if (isDurationAvailable(context)) hideLoader(context);
       }
 
       cleanupOverlayAndControls(context);
@@ -371,7 +379,7 @@ const videoListeners = (context: any) => {
         context.hasAttribute("autoplay-shorts") ||
         context.hasAttribute("loop-next");
       if (!autoplay && isDurationAvailable(context)) {
-        setTimeout(() => hideLoader(context), 10);
+        setTimeout(() => hideLoaderWhenIdle(context), 10);
       }
     });
 
@@ -383,7 +391,7 @@ const videoListeners = (context: any) => {
         context.hasAttribute("autoplay-shorts") ||
         context.hasAttribute("loop-next");
       if (!autoplay && isDurationAvailable(context)) {
-        setTimeout(() => hideLoader(context), 10);
+        setTimeout(() => hideLoaderWhenIdle(context), 10);
       }
     });
 
@@ -392,7 +400,8 @@ const videoListeners = (context: any) => {
         context.hasAttribute("auto-play") ||
         context.hasAttribute("autoplay-shorts") ||
         context.hasAttribute("loop-next");
-      if (!autoplay && isDurationAvailable(context)) hideLoader(context);
+      if (!autoplay && isDurationAvailable(context))
+        hideLoaderWhenIdle(context);
     });
 
     context.video.addEventListener("loadedmetadata", () => {
@@ -463,6 +472,20 @@ const videoListeners = (context: any) => {
     // Only the visual bar fill runs on every frame.
     // timeupdate still owns slower-changing UI: time display, chapters,
     // skip-intro / next-episode buttons.
+    // The native range thumb (12px) travels from 6px to (100% - 6px), not 0–100%.
+    // Fill stops use the same mapping so the fill always ends at the thumb's centre.
+    const SEEK_THUMB_PX = 12;
+    const atThumb = (pct: number) =>
+      `calc(${SEEK_THUMB_PX / 2}px + ${pct / 100} * (100% - ${SEEK_THUMB_PX}px))`;
+
+    // Buffered-but-unplayed span: --progress-bar-buffered (defaults to the primary colour).
+    const getBufferedColor = () =>
+      getComputedStyle(context)
+        .getPropertyValue("--progress-bar-buffered")
+        .trim() ||
+      context.primaryColor ||
+      "#F5F5F5";
+
     const getTrackUnfilledColor = () =>
       getComputedStyle(context)
         .getPropertyValue("--progress-bar-track-unfilled")
@@ -482,9 +505,9 @@ const videoListeners = (context: any) => {
 
       context.progressBar.style.background =
         `linear-gradient(to right, ` +
-        `${context.accentColor} 0%, ${context.accentColor} ${seekedPct}%, ` +
-        `${context.primaryColor} ${seekedPct}%, ${context.primaryColor} ${bufferedPct}%, ` +
-        `${trackUnfilled} ${bufferedPct}%, ${trackUnfilled} 100%)`;
+        `${context.accentColor} 0%, ${context.accentColor} ${atThumb(seekedPct)}, ` +
+        `${getBufferedColor()} ${atThumb(seekedPct)}, ${getBufferedColor()} ${atThumb(bufferedPct)}, ` +
+        `${trackUnfilled} ${atThumb(bufferedPct)}, ${trackUnfilled} 100%)`;
 
       context.progressBar.value = seekedPct;
       context.progressBar.style.setProperty(
@@ -552,6 +575,7 @@ const videoListeners = (context: any) => {
     context.video.addEventListener("progress", paintProgressBar);
 
     context.video.addEventListener("ended", () => {
+      context.awaitingPlayback = false;
       if (context.hasAttribute("loop")) {
         context.videoEnded = false;
         return;
@@ -642,7 +666,7 @@ const videoListeners = (context: any) => {
       bufferedPercentage: number
     ) {
       const trackUnfilled = getTrackUnfilledColor();
-      context.progressBar.style.background = `linear-gradient(to right, ${context.accentColor} 0%, ${context.accentColor} ${seekedPercentage}%, ${context.primaryColor} ${seekedPercentage}%, ${context.primaryColor} ${bufferedPercentage}%, ${trackUnfilled} ${bufferedPercentage}%, ${trackUnfilled} 100%)`;
+      context.progressBar.style.background = `linear-gradient(to right, ${context.accentColor} 0%, ${context.accentColor} ${atThumb(seekedPercentage)}, ${getBufferedColor()} ${atThumb(seekedPercentage)}, ${getBufferedColor()} ${atThumb(bufferedPercentage)}, ${trackUnfilled} ${atThumb(bufferedPercentage)}, ${trackUnfilled} 100%)`;
       context.progressBar.style.setProperty(
         "--progressBar-thumb-position",
         `${seekedPercentage}%`
@@ -655,47 +679,37 @@ const videoListeners = (context: any) => {
       }
     }
 
-    function handleLocalVideoSeek(
-      context: any,
-      seekTime: number,
-      bufferEnd: number
-    ) {
-      if (Number.isFinite(seekTime)) {
-        if (seekTime > bufferEnd) {
-          showLoader(context);
-        }
+    // True when `time` sits inside any buffered range. Checking only the end
+    // of the last range treats gaps (an evicted region behind the playhead,
+    // or a hole before a forward range) as buffered.
+    function isTimeBuffered(context: any, time: number): boolean {
+      const ranges = context.video.buffered;
+      for (let i = 0; i < ranges.length; i++) {
+        if (time >= ranges.start(i) && time < ranges.end(i) - 0.1) return true;
+      }
+      return false;
+    }
 
-        if (seekTime < bufferEnd) {
-          context.hls.trigger(getHlsConstructor().Events.BUFFER_FLUSHING, {
-            startOffset: seekTime,
-            endOffset: Number.POSITIVE_INFINITY,
-          });
-        }
-
-        context.video.currentTime = seekTime;
-      } else {
+    // hls.js handles seeks on its own: it keeps what is already buffered and
+    // fetches from the new position. Do not flush and do not call play(): a
+    // flush from the seek target to Infinity throws away the frames about to
+    // play (and removes video before audio, so audio runs on alone for a
+    // moment), and play() mid-seek only races the seek. A playing element
+    // keeps playing across a currentTime change.
+    function handleLocalVideoSeek(context: any, seekTime: number) {
+      if (!Number.isFinite(seekTime)) {
         console.error("Seek time is not finite, skipping currentTime update.");
+        return;
       }
-    }
-
-    function handlePlaybackAfterSeek(context: any) {
-      if (context.video.paused && !context.userPaused) {
-        context.video.pause();
-      } else if (!context.video.paused) {
-        context.video.play().catch((error: any) => {
-          console.error("Playback error after seeking:", error);
-        });
-      }
-    }
-
-    function hideLoaderIfNeeded(
-      seekTime: number,
-      bufferEnd: number,
-      context: any
-    ) {
-      if (seekTime <= bufferEnd) {
+      if (isTimeBuffered(context, seekTime)) {
         hideLoader(context);
+      } else {
+        // Keep the loader up until `playing`, not until the first fragment
+        // lands (one fragment is rarely enough to resume).
+        context.awaitingPlayback = !context.video.paused;
+        showLoader(context);
       }
+      context.video.currentTime = seekTime;
     }
 
     context.progressBar.addEventListener("input", () => {
@@ -723,9 +737,7 @@ const videoListeners = (context: any) => {
       // Handle Chromecast and local video seek logic
       handleChromecastSeek(seekTime);
       if (!isChromecastConnected()) {
-        handleLocalVideoSeek(context, seekTime, bufferEnd);
-        handlePlaybackAfterSeek(context);
-        hideLoaderIfNeeded(seekTime, bufferEnd, context);
+        handleLocalVideoSeek(context, seekTime);
       }
 
       // Hide menus and active chapter
@@ -747,16 +759,10 @@ const videoListeners = (context: any) => {
             ? Math.max(0, duration - 0.1)
             : (Number(context.skipIntroEnd) || 0) + 1
         );
-        const bufferEnd =
-          context.video.buffered.length > 0
-            ? context.video.buffered.end(context.video.buffered.length - 1)
-            : 0;
 
         handleChromecastSeek(target);
         if (!isChromecastConnected()) {
-          handleLocalVideoSeek(context, target, bufferEnd);
-          handlePlaybackAfterSeek(context);
-          hideLoaderIfNeeded(target, bufferEnd, context);
+          handleLocalVideoSeek(context, target);
         }
 
         // Do not hide immediately; timeupdate will hide it after reaching end+1s
@@ -764,7 +770,8 @@ const videoListeners = (context: any) => {
     }
 
     context.volumeControl.addEventListener("input", () => {
-      const primaryColor = context.getAttribute("primary-color") ?? "#F5F5F5";
+      // Filled part in the shared soft control colour (see --fp-control-color).
+      const primaryColor = "var(--fp-control-color)";
       const volume = context.volumeControl.value;
       const gradient = `linear-gradient(to right, ${primaryColor} 0%, ${primaryColor} ${(
         volume * 100
@@ -828,7 +835,7 @@ const videoListeners = (context: any) => {
         updateVolumeButtonIcon(context); // Update volume button icon
       }
 
-      context.video.playbackRate = context.defaultPlaybackRate;
+      setEffectivePlaybackRate(context, context.defaultPlaybackRate);
 
       if (
         context.preloadAttribute === "auto" ||

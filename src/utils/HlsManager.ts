@@ -3,9 +3,15 @@ import type HlsInstanceType from "hls.js";
 
 import { getHlsConstructor, loadHlsFromCdn } from "./loadHlsFromCdn.js";
 import { hideError, showError } from "./ErrorElement.js";
-import { hideLoader, hideMenus, showLoader } from "./DomVisibilityManager.js";
+import {
+  hideLoader,
+  hideLoaderWhenIdle,
+  hideMenus,
+  showLoader,
+} from "./DomVisibilityManager.js";
 import { toggleAudioMenu, toggleResolutionMenu } from "./ToggleController.js";
 import { documentObject } from "./CustomElements.js";
+import { installCodecFilter } from "./codecSelection.js";
 import { isChromecastConnected } from "./CastHandler.js";
 import {
   applyQualityAuto,
@@ -31,6 +37,21 @@ export function startFragPrefetchForStreamType(
   streamType: string | null | undefined
 ): boolean {
   return streamType === "on-demand";
+}
+
+/**
+ * hls.js settings that depend on the stream type. Applied on every hls.js
+ * instance we create, after `configHls`.
+ * - lowLatencyMode is for live (LL-HLS part loading, live-edge targeting);
+ *   on VOD it only adds overhead, so it's off for on-demand.
+ */
+export function streamTypeHlsOverrides(
+  streamType: string | null | undefined
+): Pick<HlsConfig, "startFragPrefetch" | "lowLatencyMode"> {
+  return {
+    startFragPrefetch: startFragPrefetchForStreamType(streamType),
+    lowLatencyMode: streamType !== "on-demand",
+  };
 }
 
 // Strongest first. Hardware-secure levels (Widevine L1) keep decoded frames out
@@ -95,7 +116,7 @@ const configHls: Partial<HlsConfig> = {
   startLevel: -1, // ABR picks initial level → fast start, then upgrades as network allows
   backBufferLength: 90,
   emeEnabled: true,
-  lowLatencyMode: true,
+  lowLatencyMode: false, // set per stream type by streamTypeHlsOverrides()
   capLevelToPlayerSize: true,
 
   // ABR: fast start + upgrade when network improves
@@ -491,6 +512,8 @@ function setupErrorHandling(context: any, streamType: string | null) {
   context.hls.on(
     HlsApi().Events.ERROR,
     (data: { details: any; type?: any; fatal?: any }, event: any) => {
+      // Being retried in H.264 (codecSelection.ts installDrmCodecFallback).
+      if (event.fpCodecFallback) return;
       // Check for fatal errors
       if (event.fatal) {
         console.error("Fatal Hls error DD:", event.details);
@@ -585,6 +608,10 @@ function initializeHLS(
       if (context.hasAttribute("autoplay-shorts")) {
         context.hls.startLevel = getStartLevelForShorts();
       }
+      // Keep only the best codec this device decodes (codecSelection.ts), so
+      // a dual-codec manifest loads one set of quality levels.
+      context.videoCodecChoice = null;
+      installCodecFilter(context);
       context.hls.loadSource(url);
     } else {
       console.warn("Stream URL is invalid or null:", src);
@@ -596,13 +623,13 @@ function initializeHLS(
       context.hasAttribute("autoplay-shorts") ||
       context.hasAttribute("loop-next");
     context.hls.on(HlsApi().Events.FRAG_LOADED, () => {
-      if (!autoplayAttrs) hideLoader(context);
+      if (!autoplayAttrs) hideLoaderWhenIdle(context);
     });
 
     setupErrorHandling(context, streamType);
 
     context.hls.on(HlsApi().Events.FRAG_BUFFERED, () => {
-      if (!autoplayAttrs) hideLoader(context);
+      if (!autoplayAttrs) hideLoaderWhenIdle(context);
     });
   } else if (context.video.canPlayType("application/vnd.apple.mpegurl")) {
     // Safari or other native HLS-supporting browsers
@@ -722,7 +749,17 @@ function handleHlsQualityAndTrackSetup(context: any) {
     }
   );
 
-  context.hls.on(HlsApi().Events.LEVEL_SWITCHED, () => {
+  context.hls.on(HlsApi().Events.LEVEL_SWITCHED, (_event: any, data: any) => {
+    // The menu was built before a level loaded; rebuild it if playback settled
+    // on the other codec of a dual-codec ("plus") manifest.
+    if (
+      context.qualityLevelsAll &&
+      codecFamily(context.hls.levels?.[data?.level]) !==
+        context.qualityCodecFamily
+    ) {
+      setupResolutionUI(context, context.qualityLevelsAll);
+      dispatchFastpixQualityLevelsReady(context);
+    }
     dispatchFastpixQualityChange(context);
   });
 
@@ -731,8 +768,17 @@ function handleHlsQualityAndTrackSetup(context: any) {
   );
 }
 
-function setupResolutionUI(context: any, levels: any) {
-  context.qualityLevelsOrdered = Array.isArray(levels) ? levels : [];
+function setupResolutionUI(context: any, allLevels: any) {
+  // "plus" media list every rendition twice, in H.264 and H.265, at the same
+  // size and bandwidth. hls.js plays one codec per session, so the menu (and
+  // the quality API) offers only the levels in the codec being played.
+  context.qualityLevelsAll = Array.isArray(allLevels) ? allLevels : [];
+  context.qualityCodecFamily = playingCodecFamily(context);
+  const levels = levelsInCodec(
+    context.qualityLevelsAll,
+    context.qualityCodecFamily
+  );
+  context.qualityLevelsOrdered = levels;
 
   // Clear previous resolution buttons to avoid duplicates
   if (context.resolutionMenu) {
@@ -744,11 +790,30 @@ function setupResolutionUI(context: any, levels: any) {
 
   let levelsArray = levels.map((item: { height: any }) => item.height);
 
+  // A single rendition leaves nothing to choose (Auto would play the same
+  // one): no settings button. That includes "plus" media with one rendition
+  // per codec. It comes back (below) when a later stream has several.
+  if (levels.length <= 1) {
+    context.resolutionMenuButton?.remove();
+    if (context.resolutionMenu) context.resolutionMenu.style.display = "none";
+    return;
+  }
+
   if (levelsArray[0] === 0) {
     context.resolutionMenuButton.remove();
     context.pipButton.remove();
     return;
   }
+
+  // Several renditions: restore the button if a previous single-rendition
+  // source removed it, in its original place at the start of the row.
+  const button = context.resolutionMenuButton;
+  if (
+    button &&
+    context.bottomRightDiv &&
+    !context.bottomRightDiv.contains(button)
+  )
+    context.bottomRightDiv.prepend(button);
 
   context.autoResolutionButton = createResolutionButton("Auto", () => {
     applyQualityAuto(context);
@@ -756,16 +821,12 @@ function setupResolutionUI(context: any, levels: any) {
   });
 
   context.resolutionMenu.appendChild(context.autoResolutionButton);
+  const labels = resolutionLabels(levels);
   context.resolutionButtons = levels.map(
     (level: { height: any; width: any }, index: any) => {
-      // Use the *vertical* pixel count ("p") for labels.
-      // For 9:16 video, this should be 854p/1280p/1920p (not 480p/720p/1080p).
-      const dimension =
-        typeof level.height === "number" && level.height > level.width
-          ? level.width
-          : level.height;
+      const dimension = levelDimension(level);
 
-      const resolutionButton = createResolutionButton(`${dimension}p`, () =>
+      const resolutionButton = createResolutionButton(labels[index], () =>
         handleResolutionSwitch(context, index, dimension)
       );
       context.resolutionMenu.appendChild(resolutionButton);
@@ -777,6 +838,68 @@ function setupResolutionUI(context: any, levels: any) {
     ...context.resolutionButtons,
     context.autoResolutionButton,
   ]);
+}
+
+// "avc1"/"avc3" → H.264 and "hvc1"/"hev1" → H.265; "" when the manifest has no CODECS.
+function codecFamily(level: any): string {
+  const codec = String(level?.videoCodec || "")
+    .slice(0, 4)
+    .toLowerCase();
+  if (codec === "avc3") return "avc1";
+  if (codec === "hev1") return "hvc1";
+  return codec;
+}
+
+// The codec hls.js is playing, or the one it will start with.
+function playingCodecFamily(context: any): string {
+  const hls = context.hls;
+  const index = hls?.loadLevel >= 0 ? hls.loadLevel : hls?.firstLevel;
+  return codecFamily(hls?.levels?.[index]);
+}
+
+function levelsInCodec(levels: any[], family: string): any[] {
+  if (!family) return levels;
+  const same = levels.filter((level) => codecFamily(level) === family);
+  return same.length ? same : levels;
+}
+
+// Label by the short side, so 9:16 video reads 480p/720p/1080p like 16:9.
+function levelDimension(level: { height: any; width: any }) {
+  return typeof level.height === "number" && level.height > level.width
+    ? level.width
+    : level.height;
+}
+
+/**
+ * Menu labels, one per level. Renditions that share a label (e.g. two 1080p
+ * at different bitrates) get their bitrate appended, in exact kbps if the
+ * rounded Mbps still read the same, or their full size if there's no bitrate.
+ */
+function resolutionLabels(levels: any[]): string[] {
+  const base = levels.map((level) => `${levelDimension(level)}p`);
+  const suffixed = (labels: string[], suffix: (level: any) => string) =>
+    labels.map((label, i) =>
+      isDuplicate(labels, label) ? `${base[i]} · ${suffix(levels[i])}` : label
+    );
+  const size = (level: any) => `${level.width}×${level.height}`;
+  const rounded = suffixed(base, (level) =>
+    level?.bitrate > 0 ? formatBitrate(level.bitrate) : size(level)
+  );
+  return suffixed(rounded, (level) =>
+    level?.bitrate > 0
+      ? `${Math.round(level.bitrate / 1000)} kbps`
+      : size(level)
+  );
+}
+
+function isDuplicate(labels: string[], label: string) {
+  return labels.indexOf(label) !== labels.lastIndexOf(label);
+}
+
+function formatBitrate(bitsPerSecond: number) {
+  return bitsPerSecond >= 1_000_000
+    ? `${(bitsPerSecond / 1_000_000).toFixed(1)} Mbps`
+    : `${Math.round(bitsPerSecond / 1000)} kbps`;
 }
 
 function createResolutionButton(label: string, onClick: () => void) {
@@ -1828,7 +1951,7 @@ export async function ensureHlsRuntime(context: any): Promise<void> {
   const H = getHlsConstructor();
   context.config = {
     ...context.config,
-    startFragPrefetch: startFragPrefetchForStreamType(context.streamType),
+    ...streamTypeHlsOverrides(context.streamType),
   };
   context.hls = new H(context.config);
   hlsListeners(context);

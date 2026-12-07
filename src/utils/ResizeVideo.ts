@@ -183,21 +183,19 @@ function AppendMobileControls(context: any) {
     .getPropertyValue("--previous-episode-button")
     .trim();
 
-  if (forwardSkipButtonValue === "none") {
-    context.mobileControls.classList.add("forwardSkipButtonHidden");
-  }
-
-  if (rewindBackButtonValue === "none") {
-    context.mobileControls.classList.add("rewindBackButtonHidden");
-  }
-
-  if (nextButtonValue === "none") {
-    context.mobileControls.classList.add("nextButtonDisabledMobile");
-  }
-
-  if (prevButtonValue === "none") {
-    context.mobileControls.classList.add("prevButtonDisabledMobile");
-  }
+  // Toggle, not add: these values change while the compact layout is up
+  // (e.g. a playlist hides previous on its first item and next on its last).
+  const mobileClasses = context.mobileControls.classList;
+  mobileClasses.toggle(
+    "forwardSkipButtonHidden",
+    forwardSkipButtonValue === "none"
+  );
+  mobileClasses.toggle(
+    "rewindBackButtonHidden",
+    rewindBackButtonValue === "none"
+  );
+  mobileClasses.toggle("nextButtonDisabledMobile", nextButtonValue === "none");
+  mobileClasses.toggle("prevButtonDisabledMobile", prevButtonValue === "none");
 
   if (context.controlsContainer.classList.contains("hasPlaylist")) {
     context.mobileControlButtonsBlock.prepend(context.prevButton);

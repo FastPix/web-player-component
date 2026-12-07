@@ -1,9 +1,9 @@
 // End-to-end checks for demo/live-watermark.html against a real live stream.
 //
-//   node demo/live-watermark.test.mjs                 # all checks, 60 s soak
-//   node demo/live-watermark.test.mjs --soak=1800     # 30 min soak
-//   node demo/live-watermark.test.mjs --headed        # watch it run
-//   node demo/live-watermark.test.mjs --playback-id=… --only=attacks,stop
+//   node demo/live-watermark.test.mjs --playback-id=<id>               # all checks, 60 s soak
+//   node demo/live-watermark.test.mjs --playback-id=<id> --soak=1800   # 30 min soak
+//   node demo/live-watermark.test.mjs --playback-id=<id> --headed      # watch it run
+//   node demo/live-watermark.test.mjs --playback-id=<id> --only=attacks,stop
 //
 // Uses the installed Google Chrome (channel "chrome") through playwright-core.
 // Install once if it is not resolvable:  npm i -D playwright-core
@@ -36,7 +36,11 @@ const args = Object.fromEntries(
     return [k, v ?? true];
   })
 );
-const PLAYBACK_ID = args["playback-id"] ?? "2125094c-db43-4748-90e1-18539f2ccf98";
+const PLAYBACK_ID = args["playback-id"];
+if (typeof PLAYBACK_ID !== "string" || !PLAYBACK_ID) {
+  console.error("Pass a live stream's playback ID: --playback-id=<id>");
+  process.exit(2);
+}
 const SOAK_S = Number(args.soak ?? 60);
 const ONLY = args.only ? new Set(String(args.only).split(",")) : null;
 const PAGE = pathToFileURL(path.join(here, "live-watermark.html")).href;

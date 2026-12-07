@@ -39,6 +39,7 @@ export const skeleton: string = `
     --mobile-play-button-initialized: flex;
     --player-border-radius: 0px;
     --progress-bar-track-unfilled: rgba(255, 255, 255, 0.14);
+    --progress-bar-buffered: var(--primary-color); /* buffered span: #F5F5F5 by default */
     aspect-ratio: 16 / 9;
     display: block; /* Ensure the custom element is a block-level element */
     font-family: Arial, sans-serif;
@@ -553,13 +554,15 @@ video::-webkit-media-text-track-display {
     bottom: 0;
     left: 0;
     width: 100%;
-    height: 80px; /* Softer scrim, keeps controls colors closer to original */
+    height: 140px;
+    /* Deep at the controls, easing out smoothly so there is no visible band. */
     background: linear-gradient(
         to top,
-        rgba(0, 0, 0, 0.45),
-        rgba(0, 0, 0, 0.20),
-        rgba(0, 0, 0, 0)
-    ); /* Bottom gradient shadow similar to Mux */
+        rgba(0, 0, 0, 0.62) 0%,
+        rgba(0, 0, 0, 0.38) 35%,
+        rgba(0, 0, 0, 0.14) 70%,
+        rgba(0, 0, 0, 0) 100%
+    );
     pointer-events: none; /* Allow clicks to pass through the gradient background */
     border-radius: 0 0 10px 10px; /* Apply border-radius to match the video's border-radius */
 }
@@ -1125,6 +1128,79 @@ width: 30px;
     bottom: 0%;
 }
 
+/* Seek bar: slim at rest, thicker under a mouse so it is easy to grab. The
+   transparent top/bottom border widens the click area without moving the
+   visible track (the negative margins cancel it out). :is() outranks the
+   per-layout #id height rules above. */
+.progressBar:is(#progressBar, #progressBarResponsiveMd, #progressBarResponsive, #progressBarMini, #progressBarResponsiveHeightWidth) {
+    height: var(--seekbar-height, 3px);
+    box-sizing: content-box;
+    border-top: 6px solid transparent;
+    border-bottom: 6px solid transparent;
+    margin-top: -6px;
+    margin-bottom: -6px;
+    /* !important: the fill is set as an inline background shorthand, which
+       would reset the clip and paint under the transparent borders. */
+    background-clip: padding-box !important;
+    transition: height 0.15s ease;
+}
+
+@media (hover: hover) {
+    .progressBar:is(#progressBar, #progressBarResponsiveMd, #progressBarResponsive, #progressBarMini, #progressBarResponsiveHeightWidth):hover {
+        height: var(--seekbar-height-hover, 5px);
+    }
+}
+
+/* Browsers centre the thumb on the track themselves and snap it to whole
+   pixels, so it is exactly centred only when (thumb - track) is even:
+   13px on the 5px hovered track. No margin, which would shift the centring. */
+.progressBar:is(#progressBar, #progressBarResponsiveMd, #progressBarResponsive, #progressBarMini, #progressBarResponsiveHeightWidth)::-webkit-slider-thumb {
+    width: 13px;
+    height: 13px;
+    margin-top: 0;
+}
+
+.progressBar:is(#progressBar, #progressBarResponsiveMd, #progressBarResponsive, #progressBarMini, #progressBarResponsiveHeightWidth)::-moz-range-thumb {
+    width: 13px;
+    height: 13px;
+}
+
+/* Same visual weight as the 1.8-stroke icons next to it. */
+.playbackRateButtonInitial {
+    font-weight: 500;
+}
+
+/* One control colour for every icon, the time, the playback rate and the
+   volume slider (full --primary-color; override --fp-control-color to tint).
+   Set as a colour, not opacity, because the player fades controls in and
+   out with opacity. !important: several icons get their colour from
+   id-based rules. Menus and panels keep --primary-color untouched. */
+:host {
+    --fp-control-color: var(--primary-color);
+}
+
+:is(.playlistPrevButton, .playlistNextButton, .initialPlayBigButton, .playPauseButton, .decreaseTimeBtn, .increaseTimeBtn, .volumeButton, .volumeiOSButton, .resolutionMenuButton, .playlistButton, .ccButton, .audioMenuButton, .castButton, .airplayButton, .pipButton, .fullScreenButton) svg,
+.timeDisplay,
+.playbackRateButtonInitial {
+    color: var(--fp-control-color) !important;
+    transition: color 0.15s ease;
+}
+
+
+
+:is(.playlistPrevButton, .playlistNextButton, .initialPlayBigButton, .playPauseButton, .decreaseTimeBtn, .increaseTimeBtn, .volumeButton, .volumeiOSButton, .resolutionMenuButton, .playlistButton, .ccButton, .audioMenuButton, .castButton, .airplayButton, .pipButton, .fullScreenButton):is(:hover, :focus-visible) svg,
+.playbackRateButtonInitial:hover {
+    color: var(--primary-color) !important;
+}
+
+.volumeControl::-webkit-slider-thumb {
+    background-color: var(--fp-control-color);
+}
+
+.volumeControl::-moz-range-thumb {
+    background-color: var(--fp-control-color);
+}
+
 #progressBar:hover {
     cursor: pointer;
 }
@@ -1569,6 +1645,12 @@ display: none;
 .initialPlayBigButton.initialized svg {
     width: var(--icon-width);
     height: var(--icon-height);
+}
+
+/* Compact layout: the centre play icon matches the skip and playlist icons around it. */
+.initialPlayBigButton.initialized.mobile svg {
+    width: var(--icon-big-width);
+    height: var(--icon-big-height);
 }
 
 .initialPlayBigButton:hover,
@@ -2034,9 +2116,16 @@ justify-content: center !important;
 
 .desc {
   font-size: 0.85em;
-  text-align: left;          
-  word-break: break-word;    
-  line-height: 1.4;         
+  text-align: left;
+  word-break: break-word;
+  line-height: 1.4;
+  /* Two lines at most, so long descriptions don't stretch the card. */
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin-bottom: 4px;
+  opacity: 0.8;
 }
 
 .playlist-item-duration {

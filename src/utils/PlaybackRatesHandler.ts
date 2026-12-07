@@ -1,3 +1,5 @@
+import { setEffectivePlaybackRate } from "./SeekHold";
+
 function initializePlaybackRates(context: any): void {
   if (context.playbackRatesAttribute === null) {
     context.playbackRates = [1, 1.2, 1.5, 1.7, 2];
@@ -21,7 +23,7 @@ function setPlaybackRate(
   button: HTMLElement // The button element being clicked
 ): void {
   // Update the playback rate
-  context.video.playbackRate = rate;
+  setEffectivePlaybackRate(context, rate);
 
   // Reset styling for the previously clicked playback rate button, if any
   if (context.lastClickedPlaybackRateButton !== null) {

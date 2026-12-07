@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Codec Picker</title>
+    <script defer src="../dist/player.js"></script>
+    <style>
+      :root {
+        --bg: #f7f7f8;
+        --card: #fff;
+        --text: #18181b;
+        --muted: #71717a;
+        --line: #e4e4e7;
+        --yes: #15803d;
+        --no: #b91c1c;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0f0f11;
+          --card: #18181b;
+          --text: #f4f4f5;
+          --muted: #a1a1aa;
+          --line: #27272a;
+          --yes: #4ade80;
+          --no: #f87171;
+        }
+      }
+      body {
+        margin: 0;
+        padding: 24px 16px 48px;
+        background: var(--bg);
+        color: var(--text);
+        font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+      }
+      main {
+        max-width: 1100px;
+        margin: 0 auto;
+      }
+      h1 {
+        font-size: 20px;
+        margin: 0 0 4px;
+      }
+      .muted {
+        color: var(--muted);
+      }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 14px;
+        margin-top: 16px;
+      }
+      h2 {
+        font-size: 15px;
+        margin: 0 0 8px;
+      }
+      .support {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 24px;
+        font-size: 16px;
+      }
+      .yes {
+        color: var(--yes);
+        font-weight: 600;
+      }
+      .no {
+        color: var(--no);
+        font-weight: 600;
+      }
+      .players {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+        gap: 16px;
+        margin-top: 16px;
+      }
+      fastpix-player {
+        display: block;
+        width: 100%;
+        aspect-ratio: 16 / 9;
+        border-radius: 6px;
+        overflow: hidden;
+        background: #000;
+      }
+      code {
+        font-size: 13px;
+      }
+      .picked {
+        font-size: 18px;
+        font-weight: 700;
+        margin: 10px 0 2px;
+      }
+      .levels {
+        margin: 6px 0 0;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Which codec does the player pick?</h1>
+      <p class="muted">
+        Playback ID <code>your-playback-id</code> must
+        have every rendition in both H.264 and H.265; replace it in this file. The player
+        loads only one codec. For DRM streams it also checks that the
+        browser's DRM can play the codec encrypted.
+      </p>
+
+      <section class="card">
+        <h2>This device supports</h2>
+        <div class="support" id="support">Checking…</div>
+        <p class="muted" id="ua"></p>
+      </section>
+
+      <div class="players">
+        <section class="card">
+          <h2>Auto (no preference)</h2>
+          <fastpix-player
+            data-case
+            playback-id="your-playback-id"
+            muted
+          ></fastpix-player>
+          <div class="result">Loading…</div>
+        </section>
+
+        <section class="card">
+          <h2>Asked for H.264 <code>preferred-codec="h264"</code></h2>
+          <fastpix-player
+            data-case
+            playback-id="your-playback-id"
+            preferred-codec="h264"
+            muted
+          ></fastpix-player>
+          <div class="result">Loading…</div>
+        </section>
+
+        <section class="card">
+          <h2>Asked for H.265 <code>preferred-codec="h265"</code></h2>
+          <fastpix-player
+            data-case
+            playback-id="your-playback-id"
+            preferred-codec="h265"
+            muted
+          ></fastpix-player>
+          <div class="result">Loading…</div>
+        </section>
+
+        <section class="card">
+          <h2>DRM stream <code>drm-token</code> set (auto)</h2>
+          <p class="muted">
+            This video isn't encrypted; the token only turns on the DRM codec
+            check, so you see what an encrypted stream would pick.
+          </p>
+          <fastpix-player
+            data-case
+            playback-id="your-playback-id"
+            drm-token="demo"
+            muted
+          ></fastpix-player>
+          <div class="result">Loading…</div>
+        </section>
+      </div>
+    </main>
+
+    <script>
+      const PLAYBACK_ID = "your-playback-id";
+      const NAME = { avc1: "H.264", hvc1: "H.265" };
+      const family = (codec) => {
+        const c = String(codec || "").slice(0, 4).toLowerCase();
+        return c === "avc3" ? "avc1" : c === "hev1" ? "hvc1" : c;
+      };
+      // The same check the player makes.
+      const supports = (codec) =>
+        [window.ManagedMediaSource, window.MediaSource].some((MS) => {
+          try {
+            return !!MS?.isTypeSupported?.(`video/mp4; codecs="${codec}"`);
+          } catch {
+            return false;
+          }
+        });
+
+      const REASON = {
+        "best-supported": "best codec this device decodes",
+        preferred: "the requested codec",
+        "preferred-unsupported": "requested codec isn't decodable here, so it fell back",
+        "single-codec": "stream has one codec, nothing to choose",
+        "none-supported": "device decodes neither codec",
+        "missing-codecs": "manifest doesn't say which codec each variant is",
+        "drm-unsupported": "the better codec decodes here, but this browser's DRM can't play it encrypted",
+      };
+      const WIDEVINE_ROBUSTNESS = ["HW_SECURE_ALL", "HW_SECURE_DECODE", "HW_SECURE_CRYPTO", "SW_SECURE_DECODE", "SW_SECURE_CRYPTO"];
+      // Whether Widevine (or FairPlay on Safari) plays this codec encrypted, at any robustness.
+      async function drmSupports(codec) {
+        const type = `video/mp4; codecs="${codec}"`;
+        for (const [ks, levels] of [["com.widevine.alpha", WIDEVINE_ROBUSTNESS], ["com.apple.fps", [""]]]) {
+          try {
+            await navigator.requestMediaKeySystemAccess(ks, [{
+              initDataTypes: ["cenc", "sinf", "skd"],
+              videoCapabilities: levels.map((robustness) => ({ contentType: type, robustness })),
+            }]);
+            return true;
+          } catch {}
+        }
+        return false;
+      }
+      const T0 = performance.now();
+
+      // Device support, using the codec strings in this stream's manifest.
+      async function showSupport() {
+        const box = document.getElementById("support");
+        try {
+          const text = await fetch(`https://stream.fastpix.com/${PLAYBACK_ID}.m3u8`).then((r) => r.text());
+          const codecs = { avc1: new Set(), hvc1: new Set() };
+          for (const m of text.matchAll(/CODECS="([^"]*)"/g)) {
+            const video = m[1].split(",").find((c) => codecs[family(c)]);
+            if (video) codecs[family(video)].add(video.trim());
+          }
+          box.innerHTML = "";
+          for (const fam of ["avc1", "hvc1"]) {
+            const list = [...codecs[fam]];
+            const ok = list.some(supports);
+            const el = document.createElement("div");
+            el.innerHTML = `${NAME[fam]}: <span class="${ok ? "yes" : "no"}">${ok ? "✓ supported" : "✗ not supported"}</span>`;
+            el.title = list.map((c) => `${c}: ${supports(c) ? "yes" : "no"}`).join("\n");
+            box.append(el);
+          }
+          for (const fam of ["avc1", "hvc1"]) {
+            const ok = (await Promise.all([...codecs[fam]].map(drmSupports))).some(Boolean);
+            const el = document.createElement("div");
+            el.innerHTML = `${NAME[fam]} with DRM: <span class="${ok ? "yes" : "no"}">${ok ? "✓ supported" : "✗ not supported"}</span>`;
+            box.append(el);
+          }
+        } catch {
+          box.textContent = "Couldn't read the manifest.";
+        }
+        const brands = navigator.userAgentData?.brands
+          ?.filter((b) => !/Not.?A.?Brand|Chromium/i.test(b.brand))
+          .map((b) => `${b.brand} ${b.version}`)
+          .join(", ");
+        document.getElementById("ua").textContent =
+          `${brands || navigator.userAgent} on ${navigator.userAgentData?.platform || navigator.platform}`;
+      }
+
+      // What each player picked: its videoCodecChoice and the levels it loaded.
+      function watch(player) {
+        const out = player.parentElement.querySelector(".result");
+        let firstFrame = null;
+        player.video?.addEventListener("loadeddata", () => (firstFrame ??= performance.now() - T0), { once: true });
+        const timer = setInterval(() => {
+          const choice = player.videoCodecChoice;
+          const levels = player.hls?.levels ?? [];
+          if (!choice || !levels.length) return;
+          clearInterval(timer);
+          const fams = [...new Set(levels.map((l) => family(l.videoCodec)))];
+          const picked = fams.length === 1 ? NAME[fams[0]] : fams.map((f) => NAME[f]).join(" + ");
+          const sizes = levels
+            .map((l) => `${Math.min(l.width, l.height)}p`)
+            .join(", ");
+          out.innerHTML = `<div class="picked"></div><div class="muted reason"></div><div class="levels"></div>`;
+          out.querySelector(".picked").textContent = `Picked: ${picked}`;
+          out.querySelector(".reason").textContent = `Why: ${REASON[choice.reason] ?? choice.reason}`;
+          out.querySelector(".levels").textContent = `Loaded ${levels.length} levels: ${sizes}`;
+          const time = document.createElement("div");
+          time.className = "muted first-frame";
+          out.append(time);
+          const showTime = setInterval(() => {
+            if (firstFrame == null) return;
+            clearInterval(showTime);
+            time.textContent = `First frame ${Math.round(firstFrame)} ms after page start`;
+          }, 200);
+        }, 200);
+        setTimeout(() => {
+          clearInterval(timer);
+          if (out.textContent === "Loading…") out.textContent = "Didn't load within 20s.";
+        }, 20000);
+      }
+
+      showSupport();
+      customElements.whenDefined("fastpix-player").then(() => {
+        document.querySelectorAll("fastpix-player[data-case]").forEach(watch);
+      });
+    </script>
+  </body>
+</html>

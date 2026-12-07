@@ -3,7 +3,7 @@
  * Used by HlsManager (built-in UI + HLS listeners) and `FastPixPlayer` public API.
  */
 
-import { showLoader } from "./DomVisibilityManager.js";
+import { showLoaderAfterDelay } from "./DomVisibilityManager.js";
 
 /** One rung on the HLS ladder (manifest / hls.js level index). */
 export type ResolutionLevelInfo = {
@@ -161,7 +161,7 @@ export function performManualQualitySwitch(context: any, uiIndex: number) {
 
   if (!context.wasPausedBeforeSwitch) {
     context.video.pause();
-    showLoader(context);
+    showLoaderAfterDelay(context);
   }
 
   context.resolutionFlagPause = true;
@@ -181,7 +181,7 @@ function setActiveQualityButton(activeButton: any, buttons: any) {
 /** Enable ABR and sync built-in Auto highlight (same as built-in Auto control). */
 export function applyQualityAuto(context: any) {
   if (!context.hls) return;
-  showLoader(context);
+  showLoaderAfterDelay(context);
   context.hls.nextLevel = -1;
   context.userSelectedLevel = null;
   if (context.autoResolutionButton && context.resolutionButtons) {

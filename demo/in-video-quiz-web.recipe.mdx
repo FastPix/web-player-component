@@ -1,0 +1,530 @@
+---
+title: In-video quiz for web
+slug: recipes/in-video-quiz-web
+description: >-
+  Pause a FastPix video at set times to ask the viewer a question and block the controls until they answer, built from the page around an unmodified fastpix-player.
+hidden: false
+recipe:
+  color: '#6ea8fe'
+  icon: ❓
+---
+
+import { Recipe, RecipeCode, RecipeStep } from "@/components/Recipe";
+
+export const htmlCode = `<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>In-video quizzes — FastPix Player</title>
+  <script defer src="https://cdn.jsdelivr.net/npm/@fastpix/fp-player@1.0.24"></script>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      max-width: 900px;
+      margin: 20px auto;
+      padding: 0 20px;
+      color: #111;
+    }
+
+    h1 { font-size: 1.25rem; font-weight: 600; margin-bottom: 8px; }
+
+    .hint { font-size: 14px; color: #444; line-height: 1.55; margin-bottom: 14px; }
+
+    .hint code {
+      font-size: 12px; background: #f4f4f5; padding: 1px 5px; border-radius: 4px;
+    }
+
+    /* A light-DOM child assigned to a named slot composes INSIDE the player, so the
+       quiz survives fullscreen. Only the two documented custom properties are set. */
+    fastpix-player {
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      display: block;
+      background: #000;
+      --user-slot-z: 1700;
+      --user-slot-bottom-clearance: 0px;
+    }
+
+    /* \`.fastpix-user-slots\` is absolute/inset:0, so an absolutely positioned slotted
+       child covers the whole frame regardless of which corner region it is assigned to. */
+    .quiz {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      padding: 16px;
+      box-sizing: border-box;
+      background: rgba(9, 11, 16, 0.72);
+      backdrop-filter: blur(3px);
+      -webkit-backdrop-filter: blur(3px);
+      color: #fff;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .quiz[hidden] { display: none; }
+
+    .quiz__card {
+      width: min(560px, 100%);
+      max-height: 100%;
+      overflow: auto;
+      background: #14161d;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 12px;
+      padding: clamp(12px, 2.2cqw, 22px);
+      box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+    }
+
+    .quiz__meta {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 10px; margin-bottom: 10px;
+      font-size: clamp(9px, 1.05cqw, 11px);
+      letter-spacing: 0.08em; text-transform: uppercase;
+      color: rgba(255, 255, 255, 0.55);
+    }
+
+    .quiz__dots { display: flex; gap: 5px; }
+
+    .quiz__dot {
+      width: 6px; height: 6px; border-radius: 50%;
+      background: rgba(255, 255, 255, 0.25);
+    }
+    .quiz__dot--done { background: #34d399; }
+    .quiz__dot--wrong { background: #f87171; }
+    .quiz__dot--current { background: #fff; }
+
+    .quiz__q {
+      font-size: clamp(13px, 1.85cqw, 19px);
+      line-height: 1.35; margin: 0 0 14px; font-weight: 600;
+    }
+
+    .quiz__options { display: grid; gap: 8px; }
+
+    .quiz__opt {
+      display: flex; align-items: center; gap: 10px;
+      width: 100%; text-align: left; cursor: pointer;
+      padding: clamp(8px, 1.2cqw, 12px) 14px;
+      font-size: clamp(11px, 1.35cqw, 14px);
+      color: #fff;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 8px;
+      font-family: inherit;
+    }
+
+    .quiz__opt:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); }
+    .quiz__opt:disabled { cursor: default; }
+
+    .quiz__opt-key {
+      flex: none;
+      width: 22px; height: 22px; border-radius: 5px;
+      display: grid; place-items: center;
+      font-size: 11px; font-weight: 700;
+      background: rgba(255, 255, 255, 0.12);
+    }
+
+    .quiz__opt--correct {
+      background: rgba(52, 211, 153, 0.16);
+      border-color: rgba(52, 211, 153, 0.65);
+    }
+    .quiz__opt--correct .quiz__opt-key { background: #34d399; color: #06281d; }
+
+    .quiz__opt--wrong {
+      background: rgba(248, 113, 113, 0.14);
+      border-color: rgba(248, 113, 113, 0.6);
+    }
+    .quiz__opt--wrong .quiz__opt-key { background: #f87171; color: #2b0a0a; }
+
+    .quiz__feedback {
+      margin: 12px 0 0;
+      font-size: clamp(10px, 1.25cqw, 13px);
+      line-height: 1.5;
+      color: rgba(255, 255, 255, 0.82);
+    }
+
+    .quiz__foot { display: flex; justify-content: flex-end; margin-top: 14px; }
+
+    .quiz__next {
+      border: 0; border-radius: 7px; cursor: pointer;
+      background: #fff; color: #111;
+      font-weight: 650; font-family: inherit;
+      font-size: clamp(10px, 1.2cqw, 13px);
+      padding: clamp(8px, 1.1cqw, 11px) clamp(14px, 1.8cqw, 20px);
+    }
+
+    .quiz__next:hover { background: #e9e9ee; }
+
+    .quiz__score { font-size: clamp(12px, 1.6cqw, 16px); margin: 0 0 6px; }
+  </style>
+</head>
+
+<body>
+  <h1>In-video quizzes</h1>
+  <p class="hint">
+    Questions fire at cue points, pause playback, and block the controls until answered.
+    Driven entirely from this page using events the player already forwards
+    (<code>timeupdate</code>, <code>ended</code>) and its public
+    <code>play()</code> / <code>pause()</code> / <code>currentTime</code> API,
+    without modifying the player. While a question is open the player's keyboard
+    shortcuts are suppressed as well, and <kbd>A</kbd>–<kbd>D</kbd> pick an answer.
+  </p>
+
+  <fastpix-player id="player" playback-id="your-playback-id" preload="auto">
+    <div class="quiz" slot="top-left" role="dialog" aria-modal="true" aria-labelledby="quiz-q" hidden>
+      <div class="quiz__card">
+        <div class="quiz__meta">
+          <span id="quiz-step">Question 1 of 3</span>
+          <span class="quiz__dots" id="quiz-dots" aria-hidden="true"></span>
+        </div>
+        <p class="quiz__q" id="quiz-q"></p>
+        <div class="quiz__options" id="quiz-options"></div>
+        <p class="quiz__feedback" id="quiz-feedback" hidden></p>
+        <div class="quiz__foot">
+          <button class="quiz__next" id="quiz-next" type="button" hidden>Continue</button>
+        </div>
+      </div>
+    </div>
+  </fastpix-player>
+
+  <script>
+
+    const player = document.getElementById("player");
+
+    // Each CHECKPOINT is a cue point holding a SET of questions, asked in sequence.
+    // One question per checkpoint is just a set of length 1, so the simple case is
+    // unchanged — this only adds the ability to group several at the same timestamp.
+    const CHECKPOINTS = [
+      {
+        at: 8,
+        questions: [
+          {
+            q: "What does a cue point do in this demo?",
+            options: ["Mutes the player", "Pauses playback and asks a question", "Changes quality", "Skips the intro"],
+            answer: 1,
+            why: "Crossing a cue pauses the video and opens the checkpoint. Playback resumes only after every question in it is answered.",
+          },
+          {
+            q: "How many questions can one cue point hold?",
+            options: ["Exactly one", "As many as you list", "Two at most", "One per platform"],
+            answer: 1,
+            why: "A checkpoint owns an array of questions; they are asked one after another before playback continues.",
+          },
+        ],
+      },
+      {
+        at: 20,
+        questions: [
+          {
+            q: "Where does this quiz overlay actually live?",
+            options: ["In the player's source", "In a browser extension", "In a named slot inside the player", "In an iframe"],
+            answer: 2,
+            why: "It is a light-DOM child assigned to a slot, so it composes inside the player and keeps working in fullscreen.",
+          },
+          {
+            q: "Which player API drives the pause and resume?",
+            options: ["Only CSS", "play() and pause() on the element", "A private internal method", "The HLS manager"],
+            answer: 1,
+            why: "The element exposes play(), pause(), currentTime and duration publicly, so the page needs nothing internal.",
+          },
+          {
+            q: "Which events does the page listen to?",
+            options: ["timeupdate and ended", "click only", "scroll and resize", "none — it polls"],
+            answer: 0,
+            why: "The player forwards the media events from its internal <video>, so timeupdate drives the cue check and ended shows the results.",
+          },
+        ],
+      },
+      {
+        at: 34,
+        questions: [
+          {
+            q: "Why can't you scrub past an open question?",
+            options: [
+              "Seeking is disabled globally",
+              "The overlay covers the controls, and any missed cue fires immediately",
+              "The video is downloaded first",
+              "The player blocks all input",
+            ],
+            answer: 1,
+            why: "The overlay sits above the control bar, and the cue check picks the earliest checkpoint with unanswered questions at or before the current time.",
+          },
+        ],
+      },
+    ];
+
+    // Flatten to a single ordered list so progress, scoring and the dots stay simple.
+    const FLAT = CHECKPOINTS.flatMap((cp, ci) => cp.questions.map((question, qi) => ({ ci, qi, question })));
+    const keyOf = (ci, qi) => \`\${ci}.\${qi}\`;
+
+    const el = {
+      root: document.querySelector(".quiz"),
+      step: document.getElementById("quiz-step"),
+      dots: document.getElementById("quiz-dots"),
+      q: document.getElementById("quiz-q"),
+      options: document.getElementById("quiz-options"),
+      feedback: document.getElementById("quiz-feedback"),
+      next: document.getElementById("quiz-next"),
+    };
+
+    const state = { active: null, answered: new Map(), score: 0 };
+    const KEYS = ["A", "B", "C", "D", "E"];
+
+    function renderDots() {
+      el.dots.innerHTML = "";
+      FLAT.forEach(({ ci, qi }) => {
+        const dot = document.createElement("span");
+        const result = state.answered.get(keyOf(ci, qi));
+        const isCurrent = state.active && state.active.ci === ci && state.active.qi === qi;
+        // A result outranks "current": once answered, the dot must keep showing right/wrong.
+        // Adding both classes would let --current win on CSS order and hide the outcome.
+        dot.className =
+          "quiz__dot" +
+          (result === true
+            ? " quiz__dot--done"
+            : result === false
+              ? " quiz__dot--wrong"
+              : isCurrent
+                ? " quiz__dot--current"
+                : "");
+        el.dots.appendChild(dot);
+      });
+    }
+
+    // The player marks its slot layer aria-hidden, which would hide this dialog from
+    // screen readers. Lift that only while the quiz is showing, then restore it.
+    function showQuiz() {
+      player.getUserSlotsOverlay?.()?.removeAttribute("aria-hidden");
+      el.root.hidden = false;
+    }
+
+    function hideQuiz() {
+      el.root.hidden = true;
+      player.getUserSlotsOverlay?.()?.setAttribute("aria-hidden", "true");
+    }
+
+    /** The next unanswered question inside a checkpoint, or null when the set is complete. */
+    function nextInCheckpoint(ci) {
+      const qi = CHECKPOINTS[ci].questions.findIndex((_, i) => !state.answered.has(keyOf(ci, i)));
+      return qi === -1 ? null : qi;
+    }
+
+    function openQuestion(ci, qi) {
+      const { question } = FLAT.find((f) => f.ci === ci && f.qi === qi);
+      state.active = { ci, qi };
+      player.pause(); // a checkpoint is a hard stop, not an overlay you can play behind
+
+      const setSize = CHECKPOINTS[ci].questions.length;
+      el.step.textContent =
+        setSize > 1
+          ? \`Checkpoint \${ci + 1} · Question \${qi + 1} of \${setSize}\`
+          : \`Checkpoint \${ci + 1} of \${CHECKPOINTS.length}\`;
+      el.q.textContent = question.q;
+      el.feedback.hidden = true;
+      el.next.hidden = true;
+      el.options.innerHTML = "";
+      renderDots();
+
+      question.options.forEach((label, i) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "quiz__opt";
+        btn.innerHTML = \`<span class="quiz__opt-key">\${KEYS[i]}</span><span>\${label}</span>\`;
+        btn.addEventListener("click", () => answer(ci, qi, i));
+        el.options.appendChild(btn);
+      });
+
+      showQuiz();
+      el.options.querySelector("button")?.focus();
+    }
+
+    function answer(ci, qi, chosen) {
+      const { question } = FLAT.find((f) => f.ci === ci && f.qi === qi);
+      const correct = chosen === question.answer;
+      if (!state.answered.has(keyOf(ci, qi))) {
+        state.answered.set(keyOf(ci, qi), correct);
+        if (correct) state.score += 1;
+      }
+
+      // Lock the choices and mark the right answer as well as the wrong pick, so a
+      // learner sees WHAT was right — not just that they missed it.
+      [...el.options.children].forEach((btn, i) => {
+        btn.disabled = true;
+        if (i === question.answer) btn.classList.add("quiz__opt--correct");
+        else if (i === chosen) btn.classList.add("quiz__opt--wrong");
+      });
+
+      el.feedback.textContent = (correct ? "Correct. " : "Not quite. ") + question.why;
+      el.feedback.hidden = false;
+
+      // Stay inside the checkpoint until its whole set is done; only then resume.
+      const remaining = nextInCheckpoint(ci);
+      el.next.textContent = remaining !== null ? "Next question" : "Continue";
+      el.next.hidden = false;
+      el.next.focus();
+      renderDots();
+    }
+
+    el.next.addEventListener("click", () => {
+      const { ci } = state.active ?? {};
+      const remaining = ci === undefined ? null : nextInCheckpoint(ci);
+      if (remaining !== null) {
+        openQuestion(ci, remaining); // next question in the same checkpoint — stay paused
+        return;
+      }
+      hideQuiz();
+      state.active = null;
+      renderDots();
+      player.play();
+    });
+
+    // Pick the EARLIEST checkpoint with unanswered questions at or before the current
+    // time. Using "at or before" rather than an exact crossing is what makes seeking
+    // safe: jump past a checkpoint and it opens immediately instead of being skipped.
+    player.addEventListener("timeupdate", () => {
+      if (state.active !== null || el.root.hidden === false) return;
+      const t = player.currentTime;
+      const ci = CHECKPOINTS.findIndex((cp, i) => t >= cp.at && nextInCheckpoint(i) !== null);
+      if (ci !== -1) openQuestion(ci, nextInCheckpoint(ci));
+    });
+
+    player.addEventListener("ended", () => {
+      state.active = null;
+      el.step.textContent = "Results";
+      el.q.textContent = \`You scored \${state.score} of \${FLAT.length}.\`;
+      el.options.innerHTML = "";
+      el.feedback.textContent =
+        state.answered.size < FLAT.length
+          ? "Some questions were never reached — seek back to pick them up."
+          : state.score === FLAT.length
+            ? "Full marks."
+            : "Review the explanations and try again.";
+      el.feedback.hidden = false;
+      el.next.hidden = true;
+      renderDots();
+      showQuiz();
+    });
+
+    // The overlay blocks clicks and hotkeys, but media keys, the Picture-in-Picture
+    // window, and Cast can still start playback. Pause again while a question is open.
+    player.addEventListener("play", () => {
+      if (state.active) player.pause();
+    });
+
+    // ── Keyboard gate ────────────────────────────────────────────────────────
+    // The overlay hides the control BAR, but the player also binds its shortcuts to
+    // \`document\`, so K / M / F / C and the arrows would still drive playback behind an
+    // open question. The public \`disable-keyboard-controls\` attribute cannot help: it is
+    // read once during setup and decides whether the listener is ever
+    // attached, so flipping it at runtime does nothing.
+    //
+    // Instead we listen on \`document\` in the CAPTURE phase. The player's listener is a
+    // bubble-phase listener on the same node, and capture at the root runs first, so
+    // stopping propagation there means the player never sees the key. The player
+    // registers no capture-phase listeners, so nothing can outrun this.
+    const PLAYER_HOTKEYS = new Set([
+      "KeyK", "KeyM", "KeyF", "KeyC",
+      "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
+    ]);
+
+    document.addEventListener(
+      "keydown",
+      (event) => {
+        if (el.root.hidden) return; // quiz closed -> the player keeps every shortcut
+
+        // Answer with the letter keys the options already advertise (A, B, C, …).
+        const letter = KEYS.indexOf(event.key.toUpperCase());
+        if (letter !== -1 && state.active) {
+          const btn = el.options.children[letter];
+          if (btn && !btn.disabled) {
+            event.preventDefault();
+            btn.click();
+          }
+        }
+
+        // Swallow only the player's own keys. Enter / Space / Tab are deliberately left
+        // alone so the question stays operable by keyboard — stopping propagation for
+        // those would also stop the event reaching our own buttons.
+        if (PLAYER_HOTKEYS.has(event.code)) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+        }
+      },
+      true, // capture
+    );
+
+
+    renderDots();
+
+  </script>
+</body>
+
+</html>`;
+
+In-video quizzes pause a FastPix video at set times, ask the viewer a question, and block the controls until they answer. Use them for knowledge checks in training, onboarding, and course content, where you want to confirm the viewer understood a section before they move on.
+
+This recipe builds the whole experience from the page, around an unmodified FastPix web player (`fastpix-player`). Nothing in the player source changes.
+
+<br />
+
+## How it works
+
+The quiz is a plain HTML element placed inside the player and assigned to one of the player's named slots. Because it composes inside the player, it stays visible in fullscreen. The page drives everything through the player's public API and the media events it already forwards:
+
+* It watches `timeupdate` to detect when playback reaches a checkpoint, then calls `pause()` to stop the video and show the question.
+* It calls `play()` to resume once every question in the checkpoint is answered.
+* It listens for `play` and pauses again if anything starts playback while a question is open, such as hardware media keys, the Picture-in-Picture window, or Cast.
+* It listens for `ended` to show the final score.
+
+Questions are grouped into checkpoints. A checkpoint is a timestamp that holds one or more questions, asked in sequence before playback continues. Seeking is safe: if a viewer scrubs past a checkpoint they have not completed, it opens immediately instead of being skipped.
+
+While a question is open, the player's keyboard shortcuts are suppressed and the letter keys pick an answer. The quiz is exposed to screen readers as a dialog only while it is showing.
+
+<br />
+
+## Before you begin
+
+You need:
+
+* A FastPix playback ID for a video. See [Play your videos](/video-on-demand/play-your-videos).
+* The FastPix web player web component (`fastpix-player`) version 1.0.24 or later, loaded from the CDN as shown in the code.
+
+<br />
+
+## Customize the quiz
+
+Edit the `CHECKPOINTS` array to set your own timestamps, questions, options, correct answers, and explanations. Set `at` to the time in seconds where each checkpoint fires, and list one or more questions per checkpoint. Each question supports up to five options, labeled A through E. Replace `your-playback-id` on the `fastpix-player` element with your own playback ID.
+
+<Note>
+  If your player shows a post-play screen when the video ends (for example, a next-episode or playlist screen), that screen sits above the quiz and covers the results card. Show the results outside the player, or turn off the post-play screen, if you need both.
+</Note>
+
+<br />
+
+## Full example
+
+The complete page is below. Each step explains one part of the code.
+
+<Recipe title="In-video quiz for web" description="Pause a FastPix video at set times to ask the viewer a question and block the controls until they answer, built from the page around an unmodified fastpix-player." url="https://fastpix.com/docs/recipes/in-video-quiz-web">
+  <RecipeCode title="Web Player" language="html" code={htmlCode} />
+  <RecipeStep title="Page head" highlight="0:1-8" description="A standard HTML5 page. The UTF-8 charset matters because the overlay copy uses an em dash and a middle dot, which garble without it. The viewport meta makes the player fit phone screens, and the FastPix player script loads with defer from a pinned version." />
+  <RecipeStep title="Styling the player and its slot" highlight="0:9-35" description="Styles for the demo page, plus the two documented custom properties on fastpix-player. The --user-slot-z property lifts slotted content above the controls, and --user-slot-bottom-clearance sets how far it clears the control bar. The player is given a 16:9 box." />
+  <RecipeStep title="Styling the quiz overlay" highlight="0:37-146" description="Styles for the quiz card, the options, the progress dots, the feedback line, and the results screen. The .quiz element is absolutely positioned and fills the player frame, so it covers the controls while a question is open. A hidden attribute hides it between questions." />
+  <RecipeStep title="The quiz markup in a named slot" highlight="0:149-175" description="The quiz is a plain div placed inside fastpix-player and assigned to the top-left slot, so it composes inside the player and keeps working in fullscreen. It carries dialog semantics for assistive technology and starts hidden. The player reads its playback ID from the playback-id attribute." />
+  <RecipeStep title="Getting the player element" highlight="0:177-179" description="The script runs after the markup. It gets a reference to the fastpix-player element, which exposes the same play(), pause(), currentTime, and duration members as a native video element." />
+  <RecipeStep title="Defining checkpoints and their questions" highlight="0:181-241" description="Each checkpoint is a cue point at a time in seconds that holds a set of questions, asked in sequence. Every question lists its options, the index of the correct answer, and an explanation shown after the viewer answers. A checkpoint can hold one question or several." />
+  <RecipeStep title="Flattening the questions" highlight="0:243-245" description="The checkpoints are flattened into one ordered list, so progress, scoring, and the dots stay simple. A helper builds a unique key for each question from its checkpoint index and question index." />
+  <RecipeStep title="Caching the overlay elements" highlight="0:247-255" description="References to the overlay nodes are cached once: the card root, the step label, the dots, the question text, the options container, the feedback line, and the Continue button." />
+  <RecipeStep title="Tracking quiz state" highlight="0:257-258" description="State holds the active question, a map of answered questions to right or wrong, and the running score. KEYS maps option positions to the letters A through E." />
+  <RecipeStep title="Rendering the progress dots" highlight="0:260-279" description="renderDots draws one dot per question. A dot shows green when answered correctly, red when wrong, white when it is the current question, and grey otherwise. An answered result always outranks the current state, so the outcome stays visible." />
+  <RecipeStep title="Showing and hiding the quiz" highlight="0:281-291" description="The player marks its slot layer aria-hidden, which would hide the quiz dialog from screen readers. showQuiz removes that attribute through the public getUserSlotsOverlay() method and reveals the quiz. hideQuiz hides the quiz and restores the attribute, so the player's default is unchanged between questions." />
+  <RecipeStep title="Finding the next question in a checkpoint" highlight="0:293-297" description="nextInCheckpoint returns the first unanswered question in a checkpoint, or null when the whole set is complete." />
+  <RecipeStep title="Opening a question" highlight="0:299-326" description="openQuestion pauses the player, because a checkpoint is a hard stop rather than an overlay you can play behind. It fills in the step label, the question, and the options, builds a button per option, shows the overlay, and moves focus to the first option." />
+  <RecipeStep title="Recording an answer" highlight="0:328-353" description="answer records whether the choice was correct, updates the score once per question, and locks the options. It marks both the correct option and a wrong pick, so the viewer sees what the right answer was. The feedback line shows the explanation, and the button reads Next question or Continue depending on whether the checkpoint has more questions." />
+  <RecipeStep title="Advancing or resuming" highlight="0:355-366" description="The Continue button opens the next question in the same checkpoint if one remains. Once the set is complete, it hides the overlay, clears the active question, and resumes playback." />
+  <RecipeStep title="Firing checkpoints as the video plays" highlight="0:368-376" description="A timeupdate listener picks the earliest checkpoint with unanswered questions at or before the current time, then opens it. Using at or before rather than an exact crossing is what makes seeking safe: jump past a checkpoint and it opens immediately instead of being skipped." />
+  <RecipeStep title="Showing the results" highlight="0:378-393" description="When the video ends, the overlay shows the final score. The message changes for a perfect score, a partial run where some questions were never reached, or a run to review and retry." />
+  <RecipeStep title="Keeping playback paused" highlight="0:395-399" description="The overlay blocks clicks and hotkeys, but hardware media keys, the Picture-in-Picture window, and Cast can still start playback. A play listener pauses the player again whenever a question is open. Continue clears the active question before it calls play(), so normal resumes are not affected." />
+  <RecipeStep title="Gating the keyboard" highlight="0:401-441" description="While a question is open, the overlay hides the control bar, but the player also binds its shortcuts to the document. A capture-phase keydown listener runs before the player sees the key: the letter keys A through D pick an answer, and the player hotkeys K, M, F, C and the arrow keys are swallowed. Enter, Space, and Tab are left alone so the question stays operable by keyboard." />
+  <RecipeStep title="Initial render" highlight="0:444-449" description="The dots render once at startup, then the script, body, and page close." />
+</Recipe>

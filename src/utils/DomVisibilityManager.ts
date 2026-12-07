@@ -130,7 +130,28 @@ function hidebackDropColor(context: any) {
   context.videoOverLay.classList.remove("overlay-show");
 }
 
+// Show the loader only if the wait outlasts delayMs, so a quick operation
+// (e.g. a quality switch that is ready almost at once) doesn't flash it.
+// hideLoader cancels a pending show; a second call doesn't restart the wait.
+function showLoaderAfterDelay(context: any, delayMs = 1000) {
+  if (context.__fpLoaderDelayTimer) return;
+  context.__fpLoaderDelayTimer = setTimeout(() => {
+    context.__fpLoaderDelayTimer = null;
+    showLoaderNow(context);
+  }, delayMs);
+}
+
 function showLoader(context: any) {
+  // A quality switch pauses and seeks, which fires waiting/seeking; those must
+  // not flash the loader either.
+  if (context.resolutionSwitching) {
+    showLoaderAfterDelay(context);
+    return;
+  }
+  showLoaderNow(context);
+}
+
+function showLoaderNow(context: any) {
   if (context.loader?.style.display === "block") return;
   context.loader.style.display = "block";
 
@@ -140,10 +161,20 @@ function showLoader(context: any) {
 }
 
 function hideLoader(context: any) {
+  clearTimeout(context.__fpLoaderDelayTimer);
+  context.__fpLoaderDelayTimer = null;
   // During HLS audio-switch hold, keep spinner until SWITCHED / fallback schedules hide
   if (context.__fpAudioSwitchHoldActive) return;
   context.loader.style.display = "none"; // none
   context.playPauseButton.classList.add("showPlayButton");
+}
+
+// For "data arrived" signals (FRAG_LOADED, canplay, durationchange…). A fragment
+// landing doesn't mean playback resumed: while the viewer is waiting on a play
+// or a seek, only `playing`, a pause or an error may take the loader down.
+function hideLoaderWhenIdle(context: any) {
+  if (context.awaitingPlayback) return;
+  hideLoader(context);
 }
 
 function handleTitleContainer(context: any) {
@@ -184,8 +215,11 @@ export {
   showAllControls,
   hideAllControls,
   hideInitControls,
+  showInitControls,
   showLoader,
+  showLoaderAfterDelay,
   hideLoader,
+  hideLoaderWhenIdle,
   showbackDropColor,
   hidebackDropColor,
   handleTitleContainer,

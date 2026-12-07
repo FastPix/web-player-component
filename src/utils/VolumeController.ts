@@ -13,8 +13,10 @@ import {
 function updateVolumeControlBackground(context: any) {
   context.primaryColor = context.getAttribute("primary-color") ?? "#F5F5F5";
   const volume: any = context.volumeControl.value;
-  const gradient = `linear-gradient(to right, ${context.primaryColor} 0%, ${
-    context.primaryColor
+  // Filled part in the shared soft control colour (see --fp-control-color).
+  const fill = "var(--fp-control-color)";
+  const gradient = `linear-gradient(to right, ${fill} 0%, ${
+    fill
   } ${(volume * 100).toFixed(2)}%, rgba(255, 255, 255, 0.1) ${(
     volume * 100
   ).toFixed(2)}%, rgba(255, 255, 255, 0.1) 100%)`;

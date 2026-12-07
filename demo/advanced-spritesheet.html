@@ -4,16 +4,23 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Document</title>
+    <title>Advanced Spritesheet Demo</title>
     <!-- CDN link below copy and paste in the place of ../dist/player.js -->
-    <script defer src="../dist/player.js"></script> 
+    <script defer src="../dist/player.js"></script>
 </head>
 
 <body>
+    <!--
+      enable-advanced-spritesheet    : hover previews use advanced-spritesheet.json/.jpg
+                                       (denser tiles, more frame-accurate scrubbing).
+      advanced-spritesheet-interval  : seconds between tiles, integer 1–10 (default 10).
+                                       Ignored unless enable-advanced-spritesheet is set.
+    -->
     <fastpix-player playback-id="your-playback-id"
-    preload="auto"
-    token="your-drm-token-as-playback-token"
-    drm-token="your-drm-token"></fastpix-player>
+        preload="auto"
+        enable-advanced-spritesheet
+        advanced-spritesheet-interval="2"
+    ></fastpix-player>
 </body>
 
 </html>
