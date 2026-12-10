@@ -1,0 +1,1399 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Codec Selection Tests</title>
+    <script>
+      // Each scenario loads this page in an iframe with ?frame=1 (the
+      // play.fastpix.io build reads ?playbackId= from the page URL).
+      const FRAME = new URLSearchParams(location.search).has("frame");
+      if (FRAME) document.documentElement.className = "frame-mode";
+    </script>
+    <style>
+      .frame-mode body {
+        margin: 0;
+        padding: 0;
+        height: 100vh;
+        background: #000;
+      }
+      .frame-mode main {
+        display: none;
+      }
+      :root {
+        --bg: #f7f7f8;
+        --card: #fff;
+        --text: #18181b;
+        --muted: #71717a;
+        --line: #e4e4e7;
+        --pass: #15803d;
+        --fail: #b91c1c;
+        --skip: #a16207;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0f0f11;
+          --card: #18181b;
+          --text: #f4f4f5;
+          --muted: #a1a1aa;
+          --line: #27272a;
+          --pass: #4ade80;
+          --fail: #f87171;
+          --skip: #facc15;
+        }
+      }
+      body {
+        margin: 0;
+        padding: 24px 16px 64px;
+        background: var(--bg);
+        color: var(--text);
+        font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+      }
+      main {
+        max-width: 1100px;
+        margin: 0 auto;
+      }
+      h1 {
+        font-size: 20px;
+        margin: 0 0 4px;
+      }
+      .sub {
+        color: var(--muted);
+        margin: 0 0 16px;
+      }
+      .bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+        margin-bottom: 16px;
+      }
+      select,
+      button,
+      input {
+        font: inherit;
+        padding: 6px 10px;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        background: var(--card);
+        color: var(--text);
+      }
+      button {
+        cursor: pointer;
+      }
+      #device {
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 12px;
+        margin-bottom: 16px;
+      }
+      #device h2 {
+        font-size: 15px;
+        margin: 0 0 6px;
+      }
+      #device .ua {
+        color: var(--muted);
+        margin: 0 0 8px;
+      }
+      .table-wrap {
+        overflow-x: auto;
+      }
+      #device table {
+        border-collapse: collapse;
+        width: 100%;
+        font-size: 13px;
+      }
+      #device th,
+      #device td {
+        text-align: left;
+        padding: 4px 8px;
+        border-bottom: 1px solid var(--line);
+        white-space: nowrap;
+      }
+      #device .pick {
+        margin: 8px 0 0;
+        font-weight: 600;
+      }
+      .chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        margin-top: 6px;
+      }
+      .chip {
+        font-size: 12px;
+        padding: 1px 8px;
+        border-radius: 999px;
+        border: 1px solid var(--line);
+      }
+      .chip.hvc1 {
+        border-color: #7c3aed;
+        color: #7c3aed;
+      }
+      .chip.avc1 {
+        border-color: #0369a1;
+        color: #0369a1;
+      }
+      @media (prefers-color-scheme: dark) {
+        .chip.hvc1 {
+          border-color: #a78bfa;
+          color: #a78bfa;
+        }
+        .chip.avc1 {
+          border-color: #7dd3fc;
+          color: #7dd3fc;
+        }
+      }
+      #summary {
+        font-weight: 600;
+      }
+      .scenario {
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 12px;
+        margin-bottom: 12px;
+        display: grid;
+        grid-template-columns: 320px 1fr;
+        gap: 12px;
+      }
+      @media (max-width: 760px) {
+        .scenario {
+          grid-template-columns: 1fr;
+        }
+      }
+      .scenario iframe {
+        width: 100%;
+        aspect-ratio: 16 / 9;
+        border: 0;
+        border-radius: 6px;
+        background: #000;
+      }
+      .scenario h2 {
+        font-size: 15px;
+        margin: 0 0 2px;
+      }
+      .scenario .desc {
+        color: var(--muted);
+        margin: 0 0 8px;
+      }
+      .status {
+        font-weight: 600;
+      }
+      .pass {
+        color: var(--pass);
+      }
+      .fail {
+        color: var(--fail);
+      }
+      .skip,
+      .running {
+        color: var(--skip);
+      }
+      ul.checks {
+        margin: 6px 0;
+        padding-left: 18px;
+      }
+      pre {
+        margin: 6px 0 0;
+        font-size: 12px;
+        white-space: pre-wrap;
+        word-break: break-word;
+        color: var(--muted);
+      }
+      #custom {
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 12px;
+        margin-bottom: 16px;
+      }
+      #custom h2 {
+        font-size: 15px;
+        margin: 0 0 4px;
+      }
+      #custom .fields {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        gap: 10px 16px;
+        margin: 10px 0;
+      }
+      #custom label {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        font-weight: 600;
+        font-size: 13px;
+      }
+      #custom label small {
+        font-weight: 400;
+        color: var(--muted);
+      }
+      #custom label.inline {
+        flex-direction: row;
+        align-items: center;
+        gap: 6px;
+      }
+      #custom textarea {
+        font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+        padding: 6px 10px;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        background: var(--card);
+        color: var(--text);
+        min-height: 84px;
+        resize: vertical;
+      }
+      #custom .tag {
+        background: var(--bg);
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 8px 10px;
+        color: var(--text);
+      }
+      #custom .warn {
+        color: var(--fail);
+        margin: 4px 0 0;
+      }
+      #custom .scenario {
+        margin: 12px 0 0;
+      }
+      pre.raw {
+        background: var(--bg);
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 8px 10px;
+        color: var(--text);
+      }
+      #custom .pg {
+        display: grid;
+        grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+        gap: 12px;
+        margin-top: 12px;
+      }
+      @media (max-width: 900px) {
+        #custom .pg {
+          grid-template-columns: 1fr;
+        }
+      }
+      #custom .pg-player iframe {
+        width: 100%;
+        aspect-ratio: 16 / 9;
+        border: 0;
+        border-radius: 6px;
+        background: #000;
+      }
+      #custom .pg-live pre {
+        max-height: 260px;
+        overflow: auto;
+        margin: 6px 0;
+      }
+      #custom #cCode {
+        min-height: 170px;
+      }
+      #custom summary {
+        cursor: pointer;
+        font-weight: 600;
+        font-size: 13px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Codec selection tests</h1>
+      <p class="sub">
+        A dual-codec (H.264 + H.265) manifest should load only the best codec
+        the device decodes. The quality menu should list each rendition once,
+        and manual or Auto quality switching should keep working. Each scenario
+        runs in its own iframe, with <code>MediaSource.isTypeSupported</code>
+        stubbed to simulate a device.
+      </p>
+      <div class="bar">
+        <label
+          >Build
+          <select id="build"></select>
+        </label>
+        <input id="customSrc" placeholder="…or a player.js URL" size="28" />
+        <label
+          >Dual-codec playback ID
+          <input id="dualId" size="38" />
+        </label>
+        <button id="runAll">Run all</button>
+        <span id="summary"></span>
+      </div>
+      <section id="device"><h2>This device</h2><p class="ua">Checking…</p></section>
+
+      <section id="custom">
+        <h2>Code playground: edit the player code and load it</h2>
+        <p class="sub">
+          Edit the <code>&lt;fastpix-player&gt;</code> code below, change any
+          attribute (<code>preferred-codec</code>, <code>playback-id</code>,
+          <code>debug</code>, …), and click <b>Load</b> (or press
+          Ctrl/⌘ + Enter). The player on the left runs exactly that code with
+          the Build selected above; the panel on the right reads the live
+          player every half second. Not part of Run all.
+        </p>
+        <label
+          >Player code
+          <small
+            >Any HTML. Everything here goes into the player page's
+            <code>&lt;body&gt;</code>; the selected build's
+            <code>player.js</code> is loaded for you.</small
+          >
+          <textarea id="cCode" spellcheck="false" rows="10"></textarea>
+        </label>
+        <div class="fields">
+          <label
+            >Simulated device
+            <select id="cSupport">
+              <option value="real">This browser (no simulation)</option>
+              <option value="noHevc">No H.265</option>
+              <option value="hevc">H.265 supported</option>
+              <option value="none">No video codec</option>
+            </select>
+            <small>Patches MediaSource.isTypeSupported before player.js loads.</small>
+          </label>
+          <label
+            >Expected family
+            <select id="cFamily">
+              <option value="">Don't check</option>
+              <option value="hvc1">hvc1 (H.265)</option>
+              <option value="avc1">avc1 (H.264)</option>
+              <option value="null">null (manifest untouched)</option>
+            </select>
+          </label>
+          <label
+            >Expected reason
+            <select id="cReason">
+              <option value="">Don't check</option>
+              <option>best-supported</option>
+              <option>preferred</option>
+              <option>preferred-unsupported</option>
+              <option>drm-unsupported</option>
+              <option>single-codec</option>
+              <option>missing-codecs</option>
+              <option>none-supported</option>
+            </select>
+          </label>
+        </div>
+        <div class="bar" style="margin: 0">
+          <button id="cRun"><b>Load</b></button>
+          <button id="cReset">Reset code</button>
+          <button id="cCopy">Copy page HTML</button>
+          <span class="ua" id="cLoaded"></span>
+        </div>
+        <div class="pg">
+          <div class="pg-player"><iframe id="cFrame" title="Player playground"></iframe></div>
+          <div class="pg-live">
+            <div class="status" id="cStatus">Click Load to start the player.</div>
+            <ul class="checks" id="cChecks"></ul>
+            <pre class="raw" id="cLive"></pre>
+            <details open>
+              <summary>Console (from the player page)</summary>
+              <p class="ua" style="margin:4px 0 0">Shows console output and uncaught errors from the player page. The dist builds strip <code>console</code> calls (tsup <code>drop: ["console"]</code>), so <code>debug</code> logs only appear with a build that keeps them; the live state above always shows <code>videoCodecChoice</code>.</p>
+              <pre class="raw" id="cLog"></pre>
+            </details>
+          </div>
+        </div>
+      </section>
+
+      <div id="scenarios"></div>
+    </main>
+
+    <script>
+      // Runs inside each scenario's iframe.
+      function frameMain(cfg) {
+        const post = (msg) => parent.postMessage({ key: cfg.key, ...msg }, "*");
+        const isVideo = (t) => /^video\//i.test(t);
+        const isHevc = (t) => /(hvc1|hev1)/i.test(t);
+        // Simulate the device: patch MediaSource / ManagedMediaSource support.
+        for (const MS of [window.MediaSource, window.ManagedMediaSource]) {
+          if (!MS || cfg.support === "real") continue;
+          const original = MS.isTypeSupported.bind(MS);
+          MS.isTypeSupported = (type) => {
+            if (cfg.support === "none" && isVideo(type)) return false;
+            if (cfg.support === "noHevc" && isHevc(type)) return false;
+            if (cfg.support === "hevc" && isHevc(type)) return true;
+            return original(type);
+          };
+        }
+        // Serve a rewritten master playlist to hls.js (it loads over XHR).
+        if (cfg.manifest) {
+          const blobUrl = URL.createObjectURL(
+            new Blob([cfg.manifest], { type: "application/vnd.apple.mpegurl" })
+          );
+          // The master playlist URL, with or without ".m3u8" (play.fastpix.io omits it).
+          const master = new RegExp(`/${cfg.id}(\\.m3u8)?([?#]|$)`);
+          const open = XMLHttpRequest.prototype.open;
+          XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+            if (master.test(String(url))) url = blobUrl;
+            return open.call(this, method, url, ...rest);
+          };
+        }
+
+        const s = document.createElement("script");
+        s.src = cfg.src;
+        s.onerror = () => post({ done: true, error: `couldn't load ${cfg.src}` });
+        document.head.append(s);
+        s.onload = run;
+
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        async function until(fn, ms) {
+          const end = Date.now() + ms;
+          while (Date.now() < end) {
+            const v = fn();
+            if (v) return v;
+            await sleep(100);
+          }
+          return null;
+        }
+        const fam = (c) => {
+          const x = String(c || "").slice(0, 4).toLowerCase();
+          return x === "avc3" ? "avc1" : x === "hev1" ? "hvc1" : x;
+        };
+
+        async function run() {
+          const p = document.createElement("fastpix-player");
+          p.setAttribute("playback-id", cfg.id);
+          if (cfg.domain) p.setAttribute("custom-domain", cfg.domain);
+          p.setAttribute("stream-type", "on-demand");
+          p.setAttribute("muted", "");
+          p.setAttribute("disable-data-monitoring", "");
+          if (cfg.preferred) p.setAttribute("preferred-codec", cfg.preferred);
+          // Custom test: the developer's own attributes, applied last so they win.
+          for (const [name, value] of cfg.attrs ?? []) {
+            try {
+              p.setAttribute(name, value);
+            } catch (e) {
+              console.warn(`[codec test] skipped attribute "${name}"`, e);
+            }
+          }
+          p.style.cssText = "display:block;width:100%;height:100%";
+          document.body.append(p);
+
+          let error = null;
+          const hooked = new WeakSet();
+          const hook = () => {
+            const h = p.hls;
+            if (!h || hooked.has(h)) return;
+            hooked.add(h);
+            h.on("hlsError", (_, d) => {
+              if (d?.fatal) error = `${d.type}: ${d.details}`;
+            });
+          };
+
+          const menuButtons = () =>
+            Array.from(p.resolutionMenu?.querySelectorAll("button") ?? []);
+          const snapshot = () => ({
+            choice: p.videoCodecChoice ?? null,
+            // Builds without codec selection never set this property at all.
+            hasCodecSelection: p.videoCodecChoice !== undefined,
+            levels: (p.hls?.levels ?? []).map((l) => ({
+              family: fam(l.videoCodec),
+              codec: l.videoCodec,
+              height: l.height,
+              width: l.width,
+              bitrate: l.bitrate,
+            })),
+            menu: menuButtons().map((b) => b.textContent.trim()),
+            error,
+          });
+
+          // A build without codec selection never sets videoCodecChoice; don't wait 20s for it.
+          if (!cfg.noCodecSelection)
+            await until(() => (hook(), p.videoCodecChoice !== undefined && p.videoCodecChoice !== null), 20000);
+          if (cfg.expectError) {
+            await until(() => (hook(), error), 8000);
+            return post({ done: true, result: snapshot() });
+          }
+          await until(() => (hook(), p.hls?.levels?.length && menuButtons().length) || error, 20000);
+          await sleep(300); // let the menu settle
+          const result = snapshot();
+
+          if (cfg.switchTest && result.levels.length > 1 && menuButtons().length > 1) {
+            result.switch = await switchTest();
+          }
+          post({ done: true, result });
+
+          async function switchTest() {
+            const hls = p.hls;
+            const out = [];
+            // hls.js reports a switch when the fragment at the playhead
+            // changes, so play (muted) first. Resolves once the playing level
+            // matches the clicked label, or with the last one seen after 20s.
+            const matches = (i, label) => {
+              const lv = hls.levels[i];
+              return !!lv && label.startsWith(`${Math.min(lv.height, lv.width)}p`);
+            };
+            const switched = async (label) => {
+              let last = null;
+              const onSwitch = (_, d) => (last = d.level);
+              hls.on("hlsLevelSwitched", onSwitch);
+              await until(() => matches(last, label) || matches(hls.currentLevel, label), 20000);
+              hls.off("hlsLevelSwitched", onSwitch);
+              return matches(hls.currentLevel, label) ? hls.currentLevel : last;
+            };
+            const video = p.video || p.shadowRoot?.querySelector("video");
+            if (video) {
+              video.muted = true;
+              await video.play().catch(() => {});
+              await until(() => video.currentTime > 0.5, 10000);
+            }
+            // Pick a rendition that isn't the one playing, so a switch must happen.
+            const buttons = menuButtons();
+            const playing = hls.levels[hls.currentLevel]?.height;
+            let target = buttons.length - 1;
+            for (let i = buttons.length - 1; i > 0; i--) {
+              if (parseInt(buttons[i].textContent) !== playing) {
+                target = i;
+                break;
+              }
+            }
+            const label = buttons[target].textContent.trim();
+            const wait = switched(label);
+            buttons[target].click();
+            const level = await wait;
+            const lv = level == null ? null : hls.levels[level];
+            out.push({
+              label: `manual switch to "${label}"`,
+              pass: !!lv && label.startsWith(`${Math.min(lv.height, lv.width)}p`),
+              detail: lv ? `now ${lv.width}×${lv.height} ${lv.videoCodec}` : "no level switch in 20s",
+            });
+            out.push({
+              label: "switched level keeps the chosen codec",
+              pass: !!lv && (!p.videoCodecChoice?.family || fam(lv.videoCodec) === p.videoCodecChoice.family),
+              detail: lv ? lv.videoCodec : "",
+            });
+            out.push({
+              label: "manual level is locked (ABR off)",
+              pass: hls.autoLevelEnabled === false,
+              detail: `autoLevelEnabled=${hls.autoLevelEnabled}`,
+            });
+            out.push({
+              label: "selected button is highlighted",
+              pass: menuButtons()[target]?.classList.contains("active"),
+              detail: "",
+            });
+            menuButtons()[0].click(); // Auto
+            await sleep(300);
+            out.push({
+              label: "Auto turns ABR back on",
+              pass: hls.autoLevelEnabled === true && menuButtons()[0].classList.contains("active"),
+              detail: `autoLevelEnabled=${hls.autoLevelEnabled}`,
+            });
+            return out;
+          }
+        }
+      }
+
+      // The scenario's config arrives as the iframe's name.
+      if (FRAME) frameMain(JSON.parse(window.name));
+    </script>
+    <script>
+      if (!FRAME) {
+      // Paths are relative to this page; serve the workspace root over HTTP.
+      // Builds to test. Add entries ({ label, src }) to compare other builds.
+      const BUILDS = [
+        {
+          "label": "This repo (../dist/player.js)",
+          "src": "../dist/player.js"
+        }
+      ];
+      // The release that is live on the CDN, without codec selection. Also in the Build list,
+      // so every scenario can be run against it to see what the change fixes.
+      const CDN_BUILD = {
+        "label": "Live CDN release (@fastpix/fp-player@1.0.24, no codec selection)",
+        "src": "https://cdn.jsdelivr.net/npm/@fastpix/fp-player@1.0.24/dist/player.js"
+      };
+      BUILDS.push(CDN_BUILD);
+
+      // Every scenario uses this dual-codec (H.264 + H.265) media. Type an ID in or pass
+      // ?dual=<id>; expected level counts come from its manifest.
+      const DUAL_DEFAULT = "your-playback-id";
+      // Stream domain, only for media that isn't on the player's default: ?domain=<domain>.
+      const DOMAIN = new URLSearchParams(location.search).get("domain") || "";
+      const dualInput = document.getElementById("dualId");
+      dualInput.value = new URLSearchParams(location.search).get("dual") || DUAL_DEFAULT;
+      let DUAL = dualInput.value;
+      // Variants per codec family, per playback ID: { avc1: n, hvc1: m }.
+      const C = {};
+      const n = (id, fam) => C[id]?.[fam] ?? 0;
+      // Single-codec cases use the same stream with the other codec's variants removed.
+      function onlyFamily(manifest, keep) {
+        const out = [];
+        let dropUri = false;
+        for (const line of manifest.split(/\r?\n/)) {
+          if (dropUri && line.trim() && !line.startsWith("#")) {
+            dropUri = false;
+            continue;
+          }
+          if (line.startsWith("#EXT-X-STREAM-INF:")) {
+            const codecs = /CODECS="([^"]*)"/.exec(line)?.[1] ?? "";
+            const f = codecs.split(",").map(family).find((x) => x === "avc1" || x === "hvc1");
+            if (f && f !== keep) {
+              dropUri = true;
+              continue;
+            }
+          }
+          out.push(line);
+        }
+        return out.join("\n");
+      }
+      // Set by describeDevice() from the stream's own codec strings, the same
+      // check the player makes (MSE isTypeSupported on each variant's CODECS).
+      let realHevc = false;
+      let expectAuto = "avc1";
+      const CODEC_NAME = { avc1: "H.264", hvc1: "H.265" };
+      const codecName = (fam) => CODEC_NAME[fam] ?? "unknown";
+
+      const family = (codec) => {
+        const c = String(codec || "").slice(0, 4).toLowerCase();
+        return c === "avc3" ? "avc1" : c === "hev1" ? "hvc1" : c;
+      };
+
+      // ---- checks -------------------------------------------------------
+      const check = (label, pass, detail = "") => ({ label, pass, detail });
+      const oneCodec = (r, fam, count) => [
+        check(
+          `hls.levels has ${count} levels`,
+          r.levels.length === count,
+          `${r.levels.length}`
+        ),
+        check(
+          `every level is ${fam}`,
+          r.levels.length > 0 && r.levels.every((l) => l.family === fam),
+          r.levels.map((l) => l.family).join(", ")
+        ),
+      ];
+      const menuOk = (r, count) => [
+        check(
+          `menu lists Auto + ${count} renditions`,
+          r.menu.length === count + 1 && r.menu[0] === "Auto",
+          r.menu.join(" | ")
+        ),
+        check(
+          "no duplicate labels",
+          new Set(r.menu).size === r.menu.length,
+          r.menu.join(" | ")
+        ),
+      ];
+      const choiceIs = (r, fam, reason) =>
+        check(
+          `videoCodecChoice = ${fam ?? "null"} (${reason})`,
+          (r.choice?.family ?? null) === fam && r.choice?.reason === reason,
+          JSON.stringify(r.choice)
+        );
+
+      const SCENARIOS = [
+        {
+          name: "Dual codec · this device",
+          desc: "Auto: the best codec this browser can decode.",
+          get id() {
+            return DUAL;
+          },
+          support: "real",
+          switchTest: true,
+          expect: (r) => [
+            choiceIs(r, expectAuto, "best-supported"),
+            ...oneCodec(r, expectAuto, n(DUAL, expectAuto)),
+            ...menuOk(r, n(DUAL, expectAuto)),
+          ],
+        },
+        {
+          name: "Dual codec · device without H.265",
+          desc: "H.265 unsupported → only the H.264 levels are loaded.",
+          get id() {
+            return DUAL;
+          },
+          support: "noHevc",
+          switchTest: true,
+          expect: (r) => [
+            choiceIs(r, "avc1", "best-supported"),
+            ...oneCodec(r, "avc1", n(DUAL, "avc1")),
+            ...menuOk(r, n(DUAL, "avc1")),
+          ],
+        },
+        {
+          name: "Dual codec · H.265 device (simulated)",
+          desc: "H.265 supported → H.265 wins over H.264.",
+          get id() {
+            return DUAL;
+          },
+          support: "hevc",
+          // Only when this browser can really decode H.265.
+          get switchTest() {
+            return realHevc;
+          },
+          expect: (r) => [
+            choiceIs(r, "hvc1", "best-supported"),
+            ...oneCodec(r, "hvc1", n(DUAL, "hvc1")),
+            ...menuOk(r, n(DUAL, "hvc1")),
+          ],
+        },
+        {
+          name: 'preferred-codec="h264" on an H.265 device',
+          desc: "The integrator's preference wins when the device supports it.",
+          get id() {
+            return DUAL;
+          },
+          support: "hevc",
+          preferred: "h264",
+          switchTest: true,
+          expect: (r) => [
+            choiceIs(r, "avc1", "preferred"),
+            ...oneCodec(r, "avc1", n(DUAL, "avc1")),
+            ...menuOk(r, n(DUAL, "avc1")),
+          ],
+        },
+        {
+          name: 'preferred-codec="h265" on a device without H.265',
+          desc: "An unsupported preference falls back to the best supported codec.",
+          get id() {
+            return DUAL;
+          },
+          support: "noHevc",
+          preferred: "h265",
+          switchTest: true,
+          expect: (r) => [
+            choiceIs(r, "avc1", "preferred-unsupported"),
+            ...oneCodec(r, "avc1", n(DUAL, "avc1")),
+            ...menuOk(r, n(DUAL, "avc1")),
+          ],
+        },
+        {
+          name: "H.264-only manifest",
+          desc: "Same stream, H.265 variants removed: a single-codec manifest is passed through untouched.",
+          get id() {
+            return DUAL;
+          },
+          support: "real",
+          switchTest: true,
+          mutate: (m) => onlyFamily(m, "avc1"),
+          expect: (r) => [
+            choiceIs(r, null, "single-codec"),
+            ...oneCodec(r, "avc1", n(DUAL, "avc1")),
+            ...menuOk(r, n(DUAL, "avc1")),
+          ],
+        },
+        {
+          name: "H.265-only manifest",
+          desc: "Same stream, H.264 variants removed: passed through untouched (switching checked only if this browser decodes H.265).",
+          get id() {
+            return DUAL;
+          },
+          support: "hevc",
+          get switchTest() {
+            return realHevc;
+          },
+          mutate: (m) => onlyFamily(m, "hvc1"),
+          expect: (r) => [
+            choiceIs(r, null, "single-codec"),
+            ...oneCodec(r, "hvc1", n(DUAL, "hvc1")),
+            ...menuOk(r, n(DUAL, "hvc1")),
+          ],
+        },
+        {
+          name: "hev1 / avc3 codec strings",
+          desc: "Alias fourccs are grouped with hvc1 / avc1 (level list only).",
+          get id() {
+            return DUAL;
+          },
+          support: "noHevc",
+          mutate: (m) =>
+            m
+              .replace(/CODECS="hvc1\./g, 'CODECS="hev1.')
+              .replace(/CODECS="avc1\./g, 'CODECS="avc3.'),
+          expect: (r) => [
+            choiceIs(r, "avc1", "best-supported"),
+            ...oneCodec(r, "avc1", n(DUAL, "avc1")),
+          ],
+        },
+        {
+          name: "A variant without CODECS",
+          desc: "Can't tell its codec → the manifest is left untouched for hls.js.",
+          get id() {
+            return DUAL;
+          },
+          support: "real",
+          mutate: (m) => {
+            // Strip CODECS from the first H.265 variant only.
+            let done = false;
+            return m.replace(/,CODECS="hvc1[^"]*"/, (x) =>
+              done ? x : ((done = true), "")
+            );
+          },
+          expect: (r) => [
+            choiceIs(r, null, "missing-codecs"),
+            check(
+              "hls.js still gets more than one codec's levels",
+              r.levels.length > n(DUAL, "avc1"),
+              `${r.levels.length} levels`
+            ),
+          ],
+        },
+        {
+          name: "No supported video codec",
+          desc: "Nothing decodable → untouched, so hls.js reports its own codec error.",
+          get id() {
+            return DUAL;
+          },
+          support: "none",
+          expectError: true,
+          expect: (r) => [
+            choiceIs(r, null, "none-supported"),
+            check(
+              "hls.js reported an error (not a codec-selection crash)",
+              !!r.error,
+              r.error || "no error"
+            ),
+          ],
+        },
+        {
+          // Baseline: always runs the player that is live on the CDN today, whatever build
+          // is selected above. It has no codec selection, so the dual-codec manifest reaches
+          // hls.js untouched. PASS here means "the old behaviour was reproduced", which is
+          // what the scenarios above fix. Pinned to 1.0.24, the last release without it;
+          // move the pin forward only to another release that still lacks it.
+          name: "Baseline · live CDN player (no codec selection)",
+          desc: "@fastpix/fp-player@1.0.24 from jsDelivr: both codecs reach hls.js, so the menu repeats each size.",
+          get id() {
+            return DUAL;
+          },
+          build: CDN_BUILD,
+          noCodecSelection: true,
+          support: "real",
+          expect: (r) => {
+            const both = n(DUAL, "avc1") + n(DUAL, "hvc1");
+            const families = new Set(r.levels.map((l) => l.family));
+            const sizes = r.menu.filter((m) => m !== "Auto");
+            return [
+              check(
+                "build has no codec selection (videoCodecChoice never set)",
+                r.hasCodecSelection === false,
+                r.hasCodecSelection ? JSON.stringify(r.choice) : "undefined"
+              ),
+              check(
+                `hls.levels has both codecs' ${both} levels`,
+                r.levels.length === both && families.has("avc1") && families.has("hvc1"),
+                `${r.levels.length}: ${[...families].join(", ")}`
+              ),
+              check(
+                "quality menu repeats sizes (the bug codec selection fixes)",
+                new Set(sizes).size < sizes.length,
+                r.menu.join(" | ")
+              ),
+            ];
+          },
+        },
+      ];
+
+      // ---- runner -------------------------------------------------------
+      const buildSel = document.getElementById("build");
+      BUILDS.forEach((b, i) => buildSel.add(new Option(b.label, i)));
+      const param = new URLSearchParams(location.search).get("build");
+      if (param && BUILDS[param]) buildSel.value = param;
+
+      function currentBuild() {
+        const custom = document.getElementById("customSrc").value.trim();
+        const b = BUILDS[buildSel.value];
+        return custom ? { ...b, src: custom } : b;
+      }
+
+      const manifestCache = new Map();
+      async function masterPlaylist(id, domain) {
+        const host = !domain
+          ? "stream.fastpix.com"
+          : domain.startsWith("stream.") ? domain : `stream.${domain}`;
+        const url = `https://${host}/${id}.m3u8`;
+        if (!manifestCache.has(url))
+          manifestCache.set(url, fetch(url).then((r) => r.text()));
+        return manifestCache.get(url);
+      }
+
+      async function countVariants(id, domain) {
+        if (C[id]) return;
+        const counts = {};
+        for (const line of (await masterPlaylist(id, domain)).split(/\r?\n/)) {
+          if (!line.startsWith("#EXT-X-STREAM-INF:")) continue;
+          const codecs = /CODECS="([^"]*)"/.exec(line)?.[1] ?? "";
+          const f = codecs.split(",").map(family).find((x) => x === "avc1" || x === "hvc1");
+          if (f) counts[f] = (counts[f] ?? 0) + 1;
+        }
+        C[id] = counts;
+      }
+
+      const mse = (codec) => {
+        const type = `video/mp4; codecs="${codec}"`;
+        return [window.ManagedMediaSource, window.MediaSource].some((MS) => {
+          try {
+            return !!MS?.isTypeSupported?.(type);
+          } catch {
+            return false;
+          }
+        });
+      };
+
+      async function decodingInfo(codec, width, height, bitrate) {
+        try {
+          const info = await navigator.mediaCapabilities.decodingInfo({
+            type: "media-source",
+            video: {
+              contentType: `video/mp4; codecs="${codec}"`,
+              width,
+              height,
+              bitrate: bitrate || 1000000,
+              framerate: 30,
+            },
+          });
+          return info;
+        } catch {
+          return null;
+        }
+      }
+
+      function browserName() {
+        const brands = navigator.userAgentData?.brands
+          ?.filter((b) => !/Not.?A.?Brand|Chromium/i.test(b.brand))
+          .map((b) => `${b.brand} ${b.version}`);
+        const platform = navigator.userAgentData?.platform || navigator.platform;
+        return `${brands?.length ? brands.join(", ") : navigator.userAgent} on ${platform}`;
+      }
+
+      // "This device": per codec in the dual stream, what MSE and
+      // MediaCapabilities report, and which codec the player will pick.
+      async function describeDevice() {
+        const box = document.getElementById("device");
+        const yes = (v) => (v == null ? "–" : v ? "✓ yes" : "✗ no");
+        DUAL = dualInput.value.trim() || DUAL_DEFAULT;
+        let manifest = "";
+        try {
+          manifest = await masterPlaylist(DUAL, DOMAIN);
+        } catch {}
+        const variants = [];
+        for (const [i, line] of manifest.split(/\r?\n/).entries()) {
+          if (!line.startsWith("#EXT-X-STREAM-INF:")) continue;
+          const codec = (/CODECS="([^"]*)"/.exec(line)?.[1] ?? "")
+            .split(",")
+            .find((c) => /^(avc1|avc3|hvc1|hev1)/i.test(c.trim()));
+          const [w, h] = (/RESOLUTION=(\d+)x(\d+)/.exec(line) ?? [0, 0, 0]).slice(1).map(Number);
+          const bw = Number(/BANDWIDTH=(\d+)/.exec(line)?.[1]) || 0;
+          if (codec) variants.push({ codec: codec.trim(), family: family(codec), w, h, bw });
+        }
+        const rows = [];
+        const supportedFam = new Set();
+        for (const v of variants.sort((a, b) => a.family.localeCompare(b.family) || a.h - b.h)) {
+          const ok = mse(v.codec);
+          if (ok) supportedFam.add(v.family);
+          const mc = await decodingInfo(v.codec, v.w, v.h, v.bw);
+          rows.push(
+            `<tr><td>${Math.min(v.w, v.h)}p</td><td>${codecName(v.family)}</td><td><code>${v.codec}</code></td>` +
+              `<td>${yes(ok)}</td><td>${yes(mc?.supported)}</td><td>${yes(mc?.smooth)}</td><td>${yes(mc?.powerEfficient)}</td></tr>`
+          );
+        }
+        realHevc = supportedFam.has("hvc1");
+        expectAuto = realHevc ? "hvc1" : "avc1";
+        const fams = [...new Set(variants.map((v) => v.family))];
+        const pick = !variants.length
+          ? "Couldn't read this playback ID's manifest."
+          : fams.length < 2
+            ? `This stream has only ${codecName(fams[0])}, so nothing is filtered.`
+            : supportedFam.size
+              ? `Auto picks ${codecName(expectAuto)} (${expectAuto}) on this device` +
+                (realHevc ? " — H.265 is decodable, and wins over H.264." : " — H.265 isn't decodable here.")
+              : "Neither codec is decodable here; the manifest is passed through untouched.";
+        box.innerHTML =
+          `<h2>This device</h2><p class="ua"></p>` +
+          `<div class="table-wrap"><table><thead><tr><th>Size</th><th>Codec</th><th>CODECS string</th>` +
+          `<th>MSE isTypeSupported</th><th>MediaCapabilities supported</th><th>Smooth</th><th>Power-efficient</th></tr></thead>` +
+          `<tbody>${rows.join("")}</tbody></table></div><p class="pick"></p>` +
+          `<p class="ua">The player decides with MSE <code>isTypeSupported</code> (H.265 if any H.265 variant passes). ` +
+          `MediaCapabilities is shown for reference: "power-efficient" usually means hardware decoding. ` +
+          `Simulated-H.265 scenarios only check the level list when this browser can't really decode H.265.</p>`;
+        box.querySelector(".ua").textContent = `${browserName()} · playback ID ${DUAL}`;
+        box.querySelector(".pick").textContent = pick;
+      }
+
+      const pending = new Map();
+      window.addEventListener("message", (e) => {
+        const resolve = pending.get(e.data?.key);
+        if (resolve && e.data.done) {
+          pending.delete(e.data.key);
+          resolve(e.data);
+        }
+      });
+
+      function card(s) {
+        const el = document.createElement("section");
+        el.className = "scenario";
+        el.innerHTML = `<div class="frame"></div><div>
+          <h2></h2><p class="desc"></p><p class="desc pid"></p>
+          <div class="status"></div><ul class="checks"></ul><div class="chips"></div>
+          <button class="rerun">Run</button></div>`;
+        el.querySelector("h2").textContent = s.name;
+        el.querySelector(".desc").textContent = s.desc;
+        return el;
+      }
+
+      async function runScenario(s, el, key) {
+        // A scenario can pin its own build (the CDN baseline); otherwise use the picker.
+        const build = s.build ?? currentBuild();
+        const domain = s.domain ?? DOMAIN;
+        DUAL = dualInput.value.trim() || DUAL_DEFAULT;
+        try {
+          await countVariants(s.id, domain);
+        } catch {
+          C[s.id] = C[s.id] ?? {};
+        }
+        el.querySelector(".pid").textContent =
+          `playback ID ${s.id}${s.mutate ? " (manifest rewritten for this scenario)" : ""}` +
+          (s.build ? ` · build: ${s.build.label}` : "");
+        const status = el.querySelector(".status");
+        const list = el.querySelector(".checks");
+        const chips = el.querySelector(".chips");
+        status.className = "status running";
+        status.textContent = "Running…";
+        list.innerHTML = "";
+        el.querySelector("pre.raw")?.remove();
+        chips.replaceChildren();
+
+        const cfg = {
+          key,
+          id: s.id,
+          support: s.support,
+          preferred: s.preferred,
+          switchTest: !!s.switchTest,
+          expectError: !!s.expectError,
+          noCodecSelection: !!s.noCodecSelection,
+          src: new URL(build.src, location.href).href,
+          domain,
+          attrs: s.attrs ?? [],
+        };
+        if (s.mutate) cfg.manifest = s.mutate(await masterPlaylist(s.id, domain));
+
+        const frame = document.createElement("iframe");
+        frame.name = JSON.stringify(cfg);
+        frame.src = `${location.pathname}?frame=1&playbackId=${s.id}`;
+        el.querySelector(".frame").replaceChildren(frame);
+
+        const msg = await Promise.race([
+          new Promise((resolve) => pending.set(key, resolve)),
+          new Promise((resolve) => setTimeout(() => resolve({ error: "timed out after 90s" }), 90000)),
+        ]);
+        if (!msg.result) {
+          status.className = "status fail";
+          status.textContent = `FAIL: ${msg.error}`;
+          return false;
+        }
+        const r = msg.result;
+        const checks = [...s.expect(r), ...(r.switch ?? [])];
+        if (s.switchTest && !r.switch)
+          checks.push(check("quality switch ran", false, "menu or levels missing"));
+        for (const c of checks) {
+          const li = document.createElement("li");
+          li.className = c.pass ? "pass" : "fail";
+          li.textContent = `${c.pass ? "✓" : "✗"} ${c.label}${c.detail ? ` (${c.detail})` : ""}`;
+          list.append(li);
+        }
+        const ok = checks.every((c) => c.pass);
+        status.className = `status ${ok ? "pass" : "fail"}`;
+        status.textContent = ok ? "PASS" : "FAIL";
+        if (!s.switchTest) {
+          const li = document.createElement("li");
+          li.className = "skip";
+          li.textContent = "– quality switch not exercised in this scenario";
+          list.append(li);
+        }
+        // Custom test: show the raw result too.
+        if (s.showRaw) {
+          const raw = document.createElement("pre");
+          raw.className = "raw";
+          raw.textContent =
+            "videoCodecChoice = " + JSON.stringify(r.choice, null, 2) +
+            "\n\nquality menu = " + JSON.stringify(r.menu) +
+            "\n\nhls.levels =\n" +
+            r.levels
+              .map((l) => `  ${Math.min(l.height, l.width || l.height)}p  ${l.codec || "(no CODECS)"}  ${l.bitrate} bps`)
+              .join("\n") +
+            (r.error ? `\n\nhls.js fatal error: ${r.error}` : "");
+          list.after(raw);
+        }
+        // Loaded levels, labelled by codec.
+        for (const l of r.levels) {
+          const chip = document.createElement("span");
+          chip.className = `chip ${l.family}`;
+          chip.textContent = `${Math.min(l.height, l.width || l.height)}p (${codecName(l.family)})`;
+          chip.title = l.codec || "no CODECS";
+          chips.append(chip);
+        }
+        return ok;
+      }
+
+      const root = document.getElementById("scenarios");
+      const cards = SCENARIOS.map((s, i) => {
+        const el = card(s);
+        el.querySelector(".rerun").onclick = () => runScenario(s, el, `s${i}-${Date.now()}`);
+        root.append(el);
+        return el;
+      });
+
+      // ---- code playground -----------------------------------------------
+      // The developer's own <fastpix-player> code, run as-is in a srcdoc
+      // iframe with the selected build; the live panel reads that player.
+      const $ = (id) => document.getElementById(id);
+      const codeBox = $("cCode");
+      const pgFrame = $("cFrame");
+      let pgTimer = null;
+      let pgLast = "";
+
+      function defaultCode() {
+        return [
+          "<fastpix-player",
+          `  playback-id="${dualInput.value.trim() || DUAL_DEFAULT}"`,
+          ...(DOMAIN ? [`  custom-domain="${DOMAIN}"`] : []),
+          '  stream-type="on-demand"',
+          '  preferred-codec="auto"',
+          "  muted",
+          "  debug>",
+          "</fastpix-player>",
+          "",
+          // Escaped so neither the HTML parser nor Live Server sees a script tag here.
+          "\x3Cscript>",
+          "  // Which codec did the player keep? Prints once the player has decided.",
+          '  const player = document.querySelector("fastpix-player");',
+          "  const wait = setInterval(() => {",
+          "    if (!player.videoCodecChoice) return;",
+          "    clearInterval(wait);",
+          '    console.log("videoCodecChoice", player.videoCodecChoice);',
+          "  }, 300);",
+          "<\/script>",
+        ].join("\n");
+      }
+      codeBox.value = defaultCode();
+
+      // Runs first in the player page: forwards console output, then fakes the device.
+      function pagePrelude(support) {
+        return `(() => {
+  const send = (level, args) => {
+    const text = args.map((a) => {
+      if (typeof a === "string") return a;
+      try { return JSON.stringify(a); } catch { return String(a); }
+    }).join(" ");
+    try { parent.postMessage({ pgLog: true, level, text }, "*"); } catch {}
+  };
+  for (const level of ["log", "info", "warn", "error"]) {
+    const orig = console[level].bind(console);
+    console[level] = (...args) => { send(level, args); orig(...args); };
+  }
+  addEventListener("error", (e) => send("error", [e.message]));
+  addEventListener("unhandledrejection", (e) => send("error", [String(e.reason)]));
+  const support = ${JSON.stringify(support)};
+  if (support === "real") return;
+  const isVideo = (t) => /^video\\//i.test(t);
+  const isHevc = (t) => /(hvc1|hev1)/i.test(t);
+  for (const MS of [window.MediaSource, window.ManagedMediaSource]) {
+    if (!MS) continue;
+    const original = MS.isTypeSupported.bind(MS);
+    MS.isTypeSupported = (type) => {
+      if (support === "none" && isVideo(type)) return false;
+      if (support === "noHevc" && isHevc(type)) return false;
+      if (support === "hevc" && isHevc(type)) return true;
+      return original(type);
+    };
+  }
+})();`;
+      }
+
+      function pageHtml(forCopy) {
+        const src = new URL(currentBuild().src, location.href).href;
+        const support = $("cSupport").value;
+        const prelude = forCopy
+          ? support === "real"
+            ? ""
+            : `  \x3C!-- Simulated device: ${support} (remove for a real device) -->\n  \x3Cscript>${pagePrelude(support)}<\/script>\n`
+          : `  \x3Cscript>${pagePrelude(support)}<\/script>\n`;
+        return (
+          `<!doctype html>\n<html>\n<head>\n  <meta charset="utf-8" />\n` +
+          `  <style>html,body{margin:0;background:#000;color:#fff}fastpix-player{display:block;width:100%;aspect-ratio:16/9}</style>\n` +
+          prelude +
+          `  \x3Cscript src="${src}"><\/script>\n<\/head>\n<body>\n${codeBox.value}\n<\/body>\n<\/html>\n`
+        );
+      }
+
+      const logBox = $("cLog");
+      window.addEventListener("message", (e) => {
+        if (!e.data?.pgLog || e.source !== pgFrame.contentWindow) return;
+        const line = `[${e.data.level}] ${e.data.text}`;
+        const lines = (logBox.textContent ? logBox.textContent.split("\n") : []).concat(line);
+        logBox.textContent = lines.slice(-200).join("\n");
+        logBox.scrollTop = logBox.scrollHeight;
+      });
+
+      function loadPlayground() {
+        clearInterval(pgTimer);
+        pgLast = "";
+        logBox.textContent = "";
+        $("cChecks").replaceChildren();
+        $("cLive").textContent = "";
+        $("cStatus").className = "status running";
+        $("cStatus").textContent = "Loading…";
+        $("cLoaded").textContent =
+          `Loaded at ${new Date().toLocaleTimeString()} · build: ${currentBuild().label} · device: ${$("cSupport").selectedOptions[0].textContent}`;
+        pgFrame.srcdoc = pageHtml(false);
+        pgTimer = setInterval(readPlayground, 500);
+      }
+
+      // Reads the live player and redraws the panel when something changed.
+      function readPlayground() {
+        let p = null;
+        try {
+          p = pgFrame.contentDocument?.querySelector("fastpix-player");
+        } catch {}
+        const status = $("cStatus");
+        if (!p) {
+          status.className = "status skip";
+          status.textContent = "No <fastpix-player> element in your code (yet).";
+          return;
+        }
+        const choice = p.videoCodecChoice;
+        const hls = p.hls;
+        const fam = (c) => family(c);
+        const levels = (hls?.levels ?? []).map((l) => ({
+          size: `${Math.min(l.height, l.width || l.height)}p`,
+          codec: l.videoCodec || "(no CODECS)",
+          family: fam(l.videoCodec),
+          bitrate: l.bitrate,
+        }));
+        const menu = Array.from(p.resolutionMenu?.querySelectorAll("button") ?? []).map((b) => ({
+          label: b.textContent.trim(),
+          active: b.classList.contains("active"),
+        }));
+        const video = p.video || p.shadowRoot?.querySelector("video");
+        // Plain-language summary, shown whether or not preferred-codec is set.
+        const WHY = {
+          "best-supported": "no preference: best codec this device decodes (H.265 first)",
+          preferred: "preferred-codec asked for it and the device supports it",
+          "preferred-unsupported": "preferred-codec can't be decoded here, so the best supported codec was used",
+          "drm-unsupported": "the better codec decodes, but this browser's DRM rejects it",
+          "single-codec": "the stream has only one codec, so nothing was filtered",
+          "missing-codecs": "a variant has no CODECS attribute, so nothing was filtered",
+          "none-supported": "this device decodes neither codec, so nothing was filtered",
+        };
+        const prefAttr = p.getAttribute("preferred-codec");
+        const playingLevel = hls?.levels?.[hls.currentLevel];
+        const codecLoaded =
+          choice === undefined
+            ? "unknown: this build has no codec selection"
+            : choice === null
+              ? "deciding…"
+              : choice.family
+                ? `${CODEC_NAME[choice.family]} (${choice.family})`
+                : `manifest untouched: ${[...new Set(levels.map((l) => CODEC_NAME[l.family] ?? l.family))].join(" + ") || "no levels"}`;
+        const state = {
+          codecLoaded,
+          preferredCodec: prefAttr === null ? "not set (auto)" : prefAttr === "" ? "empty (auto)" : prefAttr,
+          whyThisCodec: choice ? `${choice.reason}: ${WHY[choice.reason] ?? ""}` : "",
+          playingNow: playingLevel
+            ? `${Math.min(playingLevel.height, playingLevel.width || playingLevel.height)}p ${playingLevel.videoCodec}${hls.autoLevelEnabled ? " (Auto)" : " (manual)"}`
+            : "not started",
+          attributes: Object.fromEntries(p.getAttributeNames().map((n) => [n, p.getAttribute(n)])),
+          videoCodecChoice: choice === undefined ? "undefined (this build has no codec selection)" : choice,
+          playing: video ? { paused: video.paused, currentTime: +video.currentTime.toFixed(1), size: `${video.videoWidth}x${video.videoHeight}` } : null,
+          currentLevel: hls ? hls.currentLevel : null,
+          autoLevelEnabled: hls ? hls.autoLevelEnabled : null,
+          qualityMenu: menu.map((m) => (m.active ? `[${m.label}]` : m.label)).join(" | "),
+          levels: levels.map((l) => `${l.size}  ${l.codec}  ${l.bitrate} bps`),
+        };
+        const text = JSON.stringify(state, null, 2);
+        if (text === pgLast) return;
+        pgLast = text;
+        $("cLive").textContent = text;
+
+        const checks = [];
+        if (choice === undefined && hls) checks.push(check("build has codec selection", false, "videoCodecChoice is undefined"));
+        if (choice) {
+          const want = $("cFamily").value;
+          const reason = $("cReason").value;
+          if (want) checks.push(check(`family = ${want}`, String(choice.family ?? null) === want, String(choice.family ?? null)));
+          if (reason) checks.push(check(`reason = ${reason}`, choice.reason === reason, choice.reason));
+          if (choice.family && levels.length)
+            checks.push(check(`every level is ${choice.family}`, levels.every((l) => l.family === choice.family), [...new Set(levels.map((l) => l.family))].join(", ")));
+        }
+        if (menu.length) {
+          const labels = menu.map((m) => m.label);
+          checks.push(check("no duplicate sizes in the quality menu", new Set(labels).size === labels.length, labels.join(" | ")));
+        }
+        $("cChecks").replaceChildren(
+          ...checks.map((c) => {
+            const li = document.createElement("li");
+            li.className = c.pass ? "pass" : "fail";
+            li.textContent = `${c.pass ? "✓" : "✗"} ${c.label}${c.detail ? ` (${c.detail})` : ""}`;
+            return li;
+          })
+        );
+        const ok = checks.length > 0 && checks.every((c) => c.pass);
+        const loading = choice === null || (choice === undefined && !hls);
+        if (loading) {
+          status.className = "status running";
+          status.textContent = "Player loading… (videoCodecChoice not set yet)";
+        } else {
+          status.className = `status ${ok ? "pass" : "fail"}`;
+          status.textContent = ok
+            ? `PASS · loaded ${codecLoaded} · reason ${choice.reason}`
+            : "FAIL · see the checks below";
+        }
+      }
+
+      $("cRun").onclick = loadPlayground;
+      codeBox.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+          e.preventDefault();
+          loadPlayground();
+        }
+      });
+      for (const id of ["cFamily", "cReason"]) $(id).addEventListener("change", () => ((pgLast = ""), readPlayground()));
+      $("cReset").onclick = () => {
+        codeBox.value = defaultCode();
+      };
+      $("cCopy").onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(pageHtml(true));
+          $("cCopy").textContent = "Copied";
+        } catch {
+          $("cCopy").textContent = "Copy failed";
+        }
+        setTimeout(() => ($("cCopy").textContent = "Copy page HTML"), 1500);
+      };
+
+      dualInput.addEventListener("change", () => describeDevice());
+      buildSel.addEventListener("change", () => describeDevice());
+      const deviceReady = describeDevice();
+
+      async function runAll() {
+        await deviceReady;
+        if ((dualInput.value.trim() || DUAL_DEFAULT) !== DUAL) await describeDevice();
+        const summary = document.getElementById("summary");
+        summary.textContent = "Running…";
+        let passed = 0;
+        // Two at a time: fast, without starving the network.
+        const queue = SCENARIOS.map((s, i) => [s, i]);
+        const results = [];
+        await Promise.all(
+          [0, 1].map(async () => {
+            while (queue.length) {
+              const [s, i] = queue.shift();
+              results[i] = await runScenario(s, cards[i], `s${i}-${Date.now()}`);
+            }
+          })
+        );
+        passed = results.filter(Boolean).length;
+        summary.textContent = `${passed}/${SCENARIOS.length} scenarios passed`;
+        summary.className = passed === SCENARIOS.length ? "pass" : "fail";
+        window.__codecTestResults = { passed, total: SCENARIOS.length, results };
+      }
+      document.getElementById("runAll").onclick = runAll;
+      if (new URLSearchParams(location.search).has("autorun")) runAll();
+      }
+    </script>
+  </body>
+</html>
