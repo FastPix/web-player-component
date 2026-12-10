@@ -718,7 +718,7 @@ function customizeThumbnail(context: any) {
   };
 
   // Prefer thumbnailUrlFinal: it normalizes the user-supplied spritesheet-src
-  // (e.g. "images.fastpix.co") into an absolute https URL. Using the raw
+  // (e.g. "images.example.com") into an absolute https URL. Using the raw
   // attribute here caused the browser to treat it as a relative path.
   const resolvedBase = normalizePosterBase(context.thumbnailUrlFinal);
 

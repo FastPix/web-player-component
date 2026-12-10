@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Quality menu test — CDN vs local build</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      margin: 20px;
+      background: #f4f4f6;
+      color: #1a1a1a;
+    }
+    form {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px 20px;
+      align-items: end;
+      background: #fff;
+      padding: 14px 16px;
+      border-radius: 8px;
+      margin-bottom: 16px;
+    }
+
+    fastpix-player{
+       --playback-rate-button: none;
+    }
+    label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #555; }
+    input, select { font-size: 14px; padding: 6px 8px; }
+    input[name="playbackId"] { width: 340px; }
+    input[name="cdn"] { width: 380px; }
+    button { font-size: 14px; padding: 7px 14px; cursor: pointer; }
+    .sizes { display: flex; gap: 6px; flex-wrap: wrap; }
+    .status { font-size: 13px; margin-bottom: 10px; }
+    .status code { background: #e8e8ee; padding: 2px 6px; border-radius: 4px; }
+    #box { background: #000; resize: both; overflow: hidden; }
+  </style>
+</head>
+<body>
+  <form id="controls">
+    <label>
+      Player source
+      <select name="source">
+        <option value="local">Local build (../dist/player.js)</option>
+        <option value="cdn">CDN</option>
+      </select>
+    </label>
+    <label>
+      CDN URL
+      <input name="cdn" value="https://cdn.jsdelivr.net/npm/@fastpix/fp-player@latest" />
+    </label>
+    <label>
+      Playback ID
+      <input name="playbackId" value="" placeholder="YOUR_PLAYBACK_ID" required />
+    </label>
+    <label>
+      Custom domain
+      <input name="domain" value="" placeholder="YOUR_CUSTOM_DOMAIN (optional)" />
+    </label>
+    <label>
+      Menu theme
+      <select name="menuTheme">
+        <option value="classic">Classic</option>
+        <option value="glass">Glass</option>
+      </select>
+    </label>
+    <label>
+      Width
+      <input name="w" type="number" value="320" style="width: 80px" />
+    </label>
+    <label>
+      Height
+      <input name="h" type="number" value="200" style="width: 80px" />
+    </label>
+    <button type="submit">Load</button>
+    <div class="sizes">
+      <button type="button" data-size="320x200">320×200</button>
+      <button type="button" data-size="320x180">Mobile 320</button>
+      <button type="button" data-size="375x211">Mobile 375</button>
+      <button type="button" data-size="425x239">Mobile 425</button>
+      <button type="button" data-size="640x360">640×360</button>
+      <button type="button" data-size="1024x576">Laptop 1024</button>
+      <button type="button" data-size="1280x720">1440 layout</button>
+    </div>
+  </form>
+
+  <div class="status" id="status"></div>
+  <div id="box"></div>
+
+  <script>
+    // Settings live in the URL: a custom element can only be defined once per
+    // page, so switching between CDN and local build means reloading.
+    const params = new URLSearchParams(location.search);
+    const form = document.getElementById("controls");
+    for (const el of form.elements) {
+      if (el.name && params.has(el.name)) el.value = params.get(el.name);
+    }
+
+    const source = form.source.value;
+    const src = source === "cdn" ? form.cdn.value : "../dist/player.js";
+    // URL parameters are user input: write them as text, never as HTML.
+    const status = document.getElementById("status");
+    const showStatus = (w, h) => {
+      const code = document.createElement("code");
+      code.textContent = src;
+      status.replaceChildren("Loaded from ", code, ` · ${w}×${h}`);
+    };
+    showStatus(form.w.value, form.h.value);
+
+    const script = document.createElement("script");
+    script.src = src;
+    document.head.appendChild(script);
+
+    const box = document.getElementById("box");
+    box.style.width = form.w.value + "px";
+    box.style.height = form.h.value + "px";
+
+    if (!form.playbackId.value.trim()) {
+      status.textContent = "Enter a playback ID and press Load.";
+    }
+
+    const player = document.createElement("fastpix-player");
+    player.setAttribute("playback-id", form.playbackId.value);
+    if (form.domain.value) player.setAttribute("custom-domain", form.domain.value);
+    player.setAttribute("muted", "");
+    player.setAttribute("menu-theme", form.menuTheme.value);
+    player.style.cssText = "display:block;width:100%;height:100%";
+    box.appendChild(player);
+
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      location.search = new URLSearchParams(new FormData(form)).toString();
+    });
+
+    // The menu theme switches live, no reload.
+    form.menuTheme.addEventListener("change", () => {
+      player.setAttribute("menu-theme", form.menuTheme.value);
+      history.replaceState(null, "", "?" + new URLSearchParams(new FormData(form)));
+    });
+
+    // Size presets only resize the box (no reload), like dragging its corner.
+    form.querySelectorAll("[data-size]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const [w, h] = button.dataset.size.split("x");
+        form.w.value = w;
+        form.h.value = h;
+        box.style.width = w + "px";
+        box.style.height = h + "px";
+        const url = new URLSearchParams(new FormData(form));
+        history.replaceState(null, "", "?" + url.toString());
+        showStatus(w, h);
+      });
+    });
+  </script>
+</body>
+</html>

@@ -10,6 +10,9 @@ import {
   showLoader,
 } from "./DomVisibilityManager.js";
 import { toggleAudioMenu, toggleResolutionMenu } from "./ToggleController.js";
+import { createMenuHeader } from "./MenuTheme";
+import { ResolutionIcon } from "../icons/ResolutionIcon/index";
+import { AudioIcon } from "../icons/AudioIcon/index";
 import { documentObject } from "./CustomElements.js";
 import { installCodecFilter } from "./codecSelection.js";
 import { isChromecastConnected } from "./CastHandler.js";
@@ -702,7 +705,7 @@ function handleHlsQualityAndTrackSetup(context: any) {
       // Do not override startLevel: let ABR choose so playback starts as soon as possible.
       // When network improves, hls.js (nextLevel = -1) will switch to higher quality automatically.
       setupResolutionUI(context, levels);
-      setupAudioTracksUI(context, context.audioTracksRetrieved);
+      setupAudioTracksUI(context, audioTracksInGroup(context));
       setupAudioTracks(context); // Populate player.audioTracks with formatted track info
       setupSubtitleButton(context, subtitleTracks);
       setupResolutionMenuButton(context);
@@ -763,6 +766,32 @@ function handleHlsQualityAndTrackSetup(context: any) {
     dispatchFastpixQualityChange(context);
   });
 
+  // hls.js fills `hls.audioTracks` (and re-numbers it) when a level picks an
+  // audio group, so the menu built at MANIFEST_PARSED must follow it.
+  let audioGroupSeen = false;
+  context.hls.on(HlsApi().Events.AUDIO_TRACKS_UPDATED, () => {
+    if (!audioGroupSeen) {
+      audioGroupSeen = true;
+      const preferred = audioIndexFromAttribute(
+        context,
+        audioTracksInGroup(context)
+      );
+      if (preferred >= 0 && context.hls.audioTrack !== preferred) {
+        try {
+          context.hls.audioTrack = preferred;
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    rebuildAudioMenuUI(context);
+  });
+  // AUDIO_TRACKS_UPDATED fires before hls.js re-picks the track in the new
+  // group (audioTrack is -1 then); re-mark the active row once it has.
+  context.hls.on(HlsApi().Events.AUDIO_TRACK_SWITCHING, () => {
+    rebuildAudioMenuUI(context);
+  });
+
   context.hls.on(HlsApi().Events.BUFFER_FLUSHED, () =>
     handleBufferFlushed(context)
   );
@@ -815,24 +844,60 @@ function setupResolutionUI(context: any, allLevels: any) {
   )
     context.bottomRightDiv.prepend(button);
 
+  context.resolutionMenu.appendChild(
+    createMenuHeader("Video quality", ResolutionIcon, () => {
+      context.resolutionMenu.style.display = "none";
+    })
+  );
+
   context.autoResolutionButton = createResolutionButton("Auto", () => {
     applyQualityAuto(context);
     toggleResolutionMenu(context);
   });
+  // Shown by the glass menu theme only.
+  const recommended = documentObject.createElement("span");
+  recommended.className = "qualityRecommended";
+  recommended.textContent = "Recommended";
+  context.autoResolutionButton.appendChild(recommended);
 
   context.resolutionMenu.appendChild(context.autoResolutionButton);
-  const labels = resolutionLabels(levels);
-  context.resolutionButtons = levels.map(
-    (level: { height: any; width: any }, index: any) => {
-      const dimension = levelDimension(level);
-
-      const resolutionButton = createResolutionButton(labels[index], () =>
-        handleResolutionSwitch(context, index, dimension)
-      );
-      context.resolutionMenu.appendChild(resolutionButton);
-      return resolutionButton;
-    }
+  // Every rendition gets a row. Renditions that share a resolution (e.g. two
+  // 1080p at different bitrates) are told apart in words: lowest bitrate
+  // "Standard", highest "High", any in between "Medium". The exact bitrate is
+  // in the tooltip.
+  const dims = levels.map(levelDimension);
+  const notes = levels.map((level: any, index: number) => {
+    const same = levels.filter((_: any, j: number) => dims[j] === dims[index]);
+    if (same.length < 2) return "";
+    const rate = (l: any) => l?.bitrate || 0;
+    const rank = same.filter((l: any) => rate(l) < rate(level)).length;
+    if (rank === same.length - 1) return "High";
+    return rank === 0 ? "Standard" : "Medium";
+  });
+  context.resolutionButtons = levels.map((level: any, index: number) =>
+    createResolutionButton(qualityLabel(level, notes[index]), () =>
+      handleResolutionSwitch(context, index, dims[index])
+    )
   );
+  // Rows highest quality first, right under Auto. resolutionButtons stays
+  // indexed by level for the quality API.
+  levels
+    .map((level: any, index: number) => ({ level, index }))
+    .sort(
+      (a: any, b: any) =>
+        dims[b.index] - dims[a.index] ||
+        (b.level?.bitrate || 0) - (a.level?.bitrate || 0)
+    )
+    .forEach(({ index }: any, position: number) => {
+      const row = context.resolutionButtons[index];
+      // Glass theme lists the top rows and folds the rest under
+      // "More qualities" (the selected row always stays visible).
+      row.classList.toggle("qualityMoreRow", position >= QUALITY_ROWS_SHOWN);
+      context.resolutionMenu.appendChild(row);
+    });
+  if (levels.length > QUALITY_ROWS_SHOWN) {
+    context.resolutionMenu.appendChild(createQualityMoreToggle(context));
+  }
 
   setActiveButton(context.autoResolutionButton, [
     ...context.resolutionButtons,
@@ -870,30 +935,53 @@ function levelDimension(level: { height: any; width: any }) {
     : level.height;
 }
 
-/**
- * Menu labels, one per level. Renditions that share a label (e.g. two 1080p
- * at different bitrates) get their bitrate appended, in exact kbps if the
- * rounded Mbps still read the same, or their full size if there's no bitrate.
- */
-function resolutionLabels(levels: any[]): string[] {
-  const base = levels.map((level) => `${levelDimension(level)}p`);
-  const suffixed = (labels: string[], suffix: (level: any) => string) =>
-    labels.map((label, i) =>
-      isDuplicate(labels, label) ? `${base[i]} · ${suffix(levels[i])}` : label
-    );
-  const size = (level: any) => `${level.width}×${level.height}`;
-  const rounded = suffixed(base, (level) =>
-    level?.bitrate > 0 ? formatBitrate(level.bitrate) : size(level)
-  );
-  return suffixed(rounded, (level) =>
-    level?.bitrate > 0
-      ? `${Math.round(level.bitrate / 1000)} kbps`
-      : size(level)
-  );
+// Rows the glass theme shows before "More qualities".
+const QUALITY_ROWS_SHOWN = 7;
+
+function createQualityMoreToggle(context: any) {
+  const toggle = documentObject.createElement("button");
+  toggle.type = "button";
+  toggle.className = "qualityMoreToggle";
+  const chevron = `<svg class="qualityMoreChevron" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>`;
+  const render = () => {
+    const expanded = context.resolutionMenu.classList.contains("expanded");
+    toggle.innerHTML = `${chevron}<span>${expanded ? "Fewer qualities" : "More qualities"}</span>`;
+    toggle.setAttribute("aria-expanded", String(expanded));
+  };
+  render();
+  toggle.addEventListener("click", (event) => {
+    event.stopPropagation();
+    context.resolutionMenu.classList.toggle("expanded");
+    render();
+  });
+  return toggle;
 }
 
-function isDuplicate(labels: string[], label: string) {
-  return labels.indexOf(label) !== labels.lastIndexOf(label);
+type QualityLabel = {
+  name: string;
+  badge: string;
+  note: string;
+  title: string;
+};
+
+// "1080p" with a small badge (HD, FHD, 2K, 4K) and, when several renditions
+// share the resolution, "High"/"Medium". Exact bitrate in the tooltip.
+function qualityLabel(level: any, note = ""): QualityLabel {
+  const dim = levelDimension(level);
+  const name = `${dim}p`;
+  const detail =
+    level?.bitrate > 0
+      ? formatBitrate(level.bitrate)
+      : `${level.width}×${level.height}`;
+  return { name, badge: qualityBadge(dim), note, title: `${name} · ${detail}` };
+}
+
+function qualityBadge(dimension: number): string {
+  if (dimension >= 2160) return "4K";
+  if (dimension >= 1440) return "2K";
+  if (dimension >= 1080) return "FHD";
+  if (dimension >= 720) return "HD";
+  return "";
 }
 
 function formatBitrate(bitsPerSecond: number) {
@@ -902,11 +990,42 @@ function formatBitrate(bitsPerSecond: number) {
     : `${Math.round(bitsPerSecond / 1000)} kbps`;
 }
 
-function createResolutionButton(label: string, onClick: () => void) {
+function createResolutionButton(
+  label: QualityLabel | string,
+  onClick: () => void
+) {
+  const plain = typeof label === "string";
+  const { name, badge, note, title } = plain
+    ? { name: label, badge: "", note: "", title: label }
+    : label;
   const button = documentObject.createElement("button");
   button.className = "qualitySelectorButtons";
-  button.textContent = label;
-  button.title = label;
+  // Two halves split at the row's centre: the resolution ends at the centre,
+  // the badge starts there. "Auto" is centred across both.
+  if (plain) button.classList.add("qualityPlain");
+  const text = documentObject.createElement("span");
+  text.className = "qualityName";
+  text.textContent = name;
+  button.appendChild(text);
+  if (!plain) {
+    const meta = documentObject.createElement("span");
+    meta.className = "qualityMeta";
+    if (badge) {
+      const pill = documentObject.createElement("span");
+      pill.className = "qualityBadge";
+      pill.dataset.tier = badge;
+      pill.textContent = badge;
+      meta.appendChild(pill);
+    }
+    if (note) {
+      const muted = documentObject.createElement("span");
+      muted.className = "qualityNote";
+      muted.textContent = note;
+      meta.appendChild(muted);
+    }
+    button.appendChild(meta);
+  }
+  button.title = title;
   button.addEventListener("click", onClick);
   return button;
 }
@@ -1019,6 +1138,24 @@ function resolveCurrentAudioIndex(
   return resolveDefaultAudioIndex(context, rawTracks);
 }
 
+/**
+ * Audio tracks the `hls.audioTrack` index refers to: the active audio group.
+ * MANIFEST_PARSED lists every group (e.g. 3 languages x hi/med/lo = 9 tracks),
+ * but hls.js indexes only the current group, so an index into the full list
+ * (3 for the 2nd language) is rejected as "Invalid audio track id".
+ * Before hls.js has chosen a group, use the first group of the manifest list.
+ */
+function audioTracksInGroup(context: any): any[] {
+  const live = context.hls?.audioTracks;
+  if (Array.isArray(live) && live.length > 0) return live;
+  const all = context.audioTracksRetrieved;
+  if (!Array.isArray(all) || all.length === 0) return [];
+  const firstGroup = all[0]?.groupId;
+  return firstGroup === undefined
+    ? all
+    : all.filter((t: any) => t?.groupId === firstGroup);
+}
+
 // Keep id as the underlying HLS index so it's stable even if we de-dupe display entries.
 function toAudioTrackInfo(
   t: any,
@@ -1040,13 +1177,7 @@ function getFormattedAudioTracks(context: any): {
   currentAudioTrackId: number | null;
 } {
   const hlsAny: any = context.hls;
-  // Use audioTracksRetrieved (from MANIFEST_PARSED) or fall back to hls.audioTracks
-  let rawTracks: any[] = [];
-  if (Array.isArray(context.audioTracksRetrieved)) {
-    rawTracks = context.audioTracksRetrieved;
-  } else if (Array.isArray(hlsAny?.audioTracks)) {
-    rawTracks = hlsAny.audioTracks;
-  }
+  const rawTracks = audioTracksInGroup(context);
 
   const currentIndex = resolveCurrentAudioIndex(context, hlsAny, rawTracks);
 
@@ -1113,6 +1244,11 @@ function rebuildAudioMenuUI(context: any) {
   const { audioTracks: formattedAudioTracks } =
     getFormattedAudioTracks(context);
   context.audioMenu.innerHTML = "";
+  context.audioMenu.appendChild(
+    createMenuHeader("Audio", AudioIcon, () => {
+      context.audioMenu.style.display = "none";
+    })
+  );
   const audioButtons = (formattedAudioTracks || []).map((t: TrackInfo) =>
     createAudioButton(context, t.label, t.id, !!t.isCurrent)
   );
@@ -1294,6 +1430,40 @@ function audioTrackIsAlternate(hlsAny: any, trackIndex: number): boolean {
     return url !== levelUri;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Switch audio the way that keeps sound playing.
+ * `hls.audioTrack = n` empties the whole audio buffer before the new language
+ * arrives. Safari keeps the video running through that gap, and once its audio
+ * buffer has run dry it can stay silent until the next seek. While playing
+ * between two separate audio renditions, use hls.js's smooth switch instead:
+ * current audio keeps playing and is replaced just ahead of the playhead.
+ * Paused, or to/from audio muxed in the video, switch immediately.
+ */
+function applyAudioTrackSwitch(context: any, index: number): void {
+  const hlsAny = context?.hls as any;
+  if (!hlsAny) return;
+  const vid = context?.video as HTMLVideoElement | undefined;
+  const playing = !!vid && !vid.paused && !vid.ended && vid.readyState > 2;
+  const current = hlsAny.audioTrack;
+  const smooth =
+    playing &&
+    "nextAudioTrack" in hlsAny &&
+    typeof current === "number" &&
+    current >= 0 &&
+    audioTrackIsAlternate(hlsAny, current) &&
+    audioTrackIsAlternate(hlsAny, index);
+  fpAudioDebugLog(context, "audio switch mode", {
+    from: current,
+    to: index,
+    mode: smooth ? "smooth" : "immediate",
+  });
+  if (smooth) {
+    hlsAny.nextAudioTrack = index;
+  } else {
+    hlsAny.audioTrack = index;
   }
 }
 
@@ -1841,7 +2011,7 @@ function createAudioButton(
       resolvedIndex,
       previousAudioTrackId
     );
-    context.hls.audioTrack = resolvedIndex;
+    applyAudioTrackSwitch(context, resolvedIndex);
     if (
       !shouldUseLightweightAudioTrackSwitchPath(
         context.hls,
@@ -1856,7 +2026,7 @@ function createAudioButton(
         try {
           if (context.hls?.audioTrack !== resolvedIndex) {
             fpAudioDebugLog(context, "audio UI: re-apply track index");
-            context.hls.audioTrack = resolvedIndex;
+            applyAudioTrackSwitch(context, resolvedIndex);
           }
         } catch {
           /* ignore */
@@ -1970,6 +2140,7 @@ export {
   nudgeVideoElementOnly,
   directResumePlaybackAfterAudioTrackChange,
   shouldUseLightweightAudioTrackSwitchPath,
+  applyAudioTrackSwitch,
   teardownHlsWindowNetworkListeners,
   rebuildAudioMenuUI,
   getHlsConstructor,

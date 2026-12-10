@@ -1,4 +1,5 @@
 import { videoListeners } from "./utils/VideoListeners";
+import { applyMenuTheme } from "./utils/MenuTheme";
 import type { VideoCodecChoice } from "./utils/codecSelection.js";
 import { KeyBoardInputManager } from "./utils/KeyboardHandler";
 import {
@@ -47,6 +48,7 @@ import {
   getFormattedSubtitleTracks,
   nudgePlaybackAfterAudioTrackSwitch,
   shouldUseLightweightAudioTrackSwitchPath,
+  applyAudioTrackSwitch,
   teardownHlsWindowNetworkListeners,
   rebuildAudioMenuUI,
   runAfterNextPaint,
@@ -1639,6 +1641,7 @@ export class FastPixPlayer extends windowObject.HTMLElement {
     const customDomain = this.getAttribute("custom-domain");
 
     receiveAttributes(this);
+    applyMenuTheme(this);
     await ensureHlsRuntime(this);
 
     if (
@@ -1958,6 +1961,7 @@ export class FastPixPlayer extends windowObject.HTMLElement {
   }
 
   disconnectedCallback() {
+    (this as any).playerResizeObserver?.disconnect();
     teardownHlsWindowNetworkListeners(this);
     this.hls?.destroy();
     if (this.video.fp) {
@@ -1966,7 +1970,7 @@ export class FastPixPlayer extends windowObject.HTMLElement {
   }
 
   static get observedAttributes() {
-    return ["theme"];
+    return ["theme", "menu-theme"];
   }
 
   attributeChangedCallback(
@@ -1974,6 +1978,7 @@ export class FastPixPlayer extends windowObject.HTMLElement {
     oldValue: string | null,
     newValue: string | null
   ) {
+    if (name === "menu-theme") applyMenuTheme(this);
     if (
       name === "theme" &&
       newValue &&
@@ -2290,7 +2295,7 @@ export class FastPixPlayer extends windowObject.HTMLElement {
         resolvedIndex,
         previousAudioTrackId
       );
-      hlsAny.audioTrack = resolvedIndex;
+      applyAudioTrackSwitch(this, resolvedIndex);
       if (
         !shouldUseLightweightAudioTrackSwitchPath(
           this.hls,
@@ -2305,7 +2310,7 @@ export class FastPixPlayer extends windowObject.HTMLElement {
         runAfterNextPaint(() => {
           try {
             if (hlsAny?.audioTrack !== resolvedIndex) {
-              hlsAny.audioTrack = resolvedIndex;
+              applyAudioTrackSwitch(this, resolvedIndex);
             }
             rebuildAudioMenuUI(this);
           } catch {

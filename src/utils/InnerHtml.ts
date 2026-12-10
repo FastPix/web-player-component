@@ -217,12 +217,18 @@ google-cast-launcher {
     bottom: 10%; /* Adjust this value as needed to position the subtitles */
     left: 50%;
     transform: translateX(-50%);
-    width: auto; /* Allows the width to adjust based on content */
+    /* auto width with left:50% caps the box at half the player, so cues wrapped
+       into 4 narrow lines; size to the text, up to most of the player width. */
+    width: max-content;
+    max-width: 80%;
+    box-sizing: border-box;
     pointer-events: none; /* Allows interaction with the video element */
     transition: bottom 0.6s ease; /* Smooth transition */
     text-align: center;
-    background: rgba(0, 0, 0, 0.4); /* Semi-transparent black background */
+    background: rgba(0, 0, 0, 0.6); /* Dark enough to read over bright video */
     color: white;
+    line-height: 1.3;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
     padding: 0.25em 0.5em; /* Adds some padding for better readability */
     border-radius: 3px; /* Optional: adds a slight border-radius */
     overflow-y: hidden;
@@ -242,27 +248,49 @@ google-cast-launcher {
 
 .subtitle-container.medium {
     bottom: 20px; /* Adjust this value to set the default position */
-    font-size: 14px;
+    font-size: 16px;
 }
 
 /* Class to move subtitles up */
 .subtitles-up .subtitle-container.medium {
     bottom: 70px; /* Adjust this value to move subtitles up */
-    font-size: 14px;
+    font-size: 16px;
     max-height: 150px;
 }
 
+/* Small players: 8px was unreadable; 12px stays legible on a 320px player. */
 .subtitle-container.mobile {
     bottom: 20px;
-    font-size: 8px;
+    font-size: 12px;
 }
 
 .subtitles-up .subtitle-container.mobile {
     bottom: 50px; /* Adjust this value to move subtitles up */
-    font-size: 8px;
+    font-size: 12px;
     max-height: 90px;
     position: absolute;
-    width: calc(100% - 100px);
+}
+
+/* Compact players: use most of the width so long cues wrap to fewer lines. */
+.subtitle-container.mobile {
+    width: max-content;
+    max-width: 92%;
+    line-height: 1.25;
+    transition: bottom 0.6s ease, filter 0.2s ease;
+}
+
+/* Compact players, controls showing: keep the centre play/skip buttons clear.
+   Playing: captions step back (controls hide after 3s, then full strength).
+   Paused: controls stay up, so captions move to the top at full strength. */
+/* filter, not opacity: the player sets inline opacity to hide captions, and
+   the two multiply, so hidden captions stay hidden. */
+.parent.subtitles-up.initialized:not(.videoPaused) .subtitle-container.mobile {
+    filter: opacity(0.3);
+}
+
+.parent.subtitles-up.initialized.videoPaused .subtitle-container.mobile {
+    top: 8px;
+    bottom: auto;
 }
     
 /* General ::cue styling */
@@ -409,8 +437,11 @@ video::-webkit-media-text-track-display {
 }
 
 .resolution-menu {
-    display: flex;
-    flex-direction: column;
+    display: grid;
+    /* Shared columns: resolution | badge + note. Rows use subgrid. */
+    grid-template-columns: auto auto;
+    column-gap: 6px;
+    align-content: start;
     position: absolute;
     background-color: var(--primary-color);
     padding: 5px 7px;
@@ -418,9 +449,77 @@ video::-webkit-media-text-track-display {
     font-size: 14px;
     color: #100023;
     bottom: 46px;
+    overflow-x: hidden;
     overflow-y: auto;
-    left: 0;
-    right: auto;
+    /* Open leftwards from the right-hand controls so it stays inside the player;
+       max-height/max-width are set to the player's free space when it opens. */
+    left: auto;
+    right: 0;
+    box-sizing: border-box;
+}
+
+.parent .resolution-menu .qualitySelectorButtons.qualitySelectorButtons {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: subgrid;
+    align-items: center;
+    padding: 6px 18px 6px 18px;
+}
+
+/* Left-aligned so 720p starts where 1080p starts. */
+.resolution-menu .qualityName {
+    justify-self: start;
+}
+
+.resolution-menu .qualityPlain .qualityName {
+    grid-column: 1 / -1;
+    justify-self: center;
+}
+
+.resolution-menu .qualityMeta {
+    justify-self: start;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 1em;
+}
+
+/* Tiny filled tier pill (HD, FHD, 2K, 4K); inverts on the highlighted row. */
+.qualityBadge {
+    font-size: 8px;
+    font-weight: 800;
+    line-height: 1;
+    letter-spacing: 0.04em;
+    padding: 2px 3px 1px;
+    border-radius: 3px;
+    border: 1px solid var(--accent-color);
+    background: var(--accent-color);
+    color: var(--primary-color);
+    text-transform: none;
+}
+
+.qualitySelectorButtons:hover .qualityBadge {
+    border-color: var(--primary-color);
+    background: var(--primary-color);
+    color: var(--accent-color);
+}
+
+.qualityNote {
+    font-size: 10px;
+    font-weight: normal;
+    opacity: 0.65;
+    text-transform: none;
+}
+
+/* Small players: same sizing as the glass theme (13px text, 25px rows). */
+.mobile > .resolution-menu {
+    font-size: 13px;
+    padding: 4px 6px;
+}
+
+.parent .mobile > .resolution-menu .qualitySelectorButtons.qualitySelectorButtons {
+    padding: 4px 14px 4px 20px;
+    margin: 1px 0;
 }
 
 .title,
@@ -687,7 +786,10 @@ video::-webkit-media-text-track-display {
     justify-content: space-between;
     align-items: center;
     bottom: 0;
-    z-index: 8;
+    /* Holds the settings menus: above the centre play button (inline 1500) and
+       cart button (1600) so an open menu is never painted over; below the seek
+       preview (1700), post-play overlay (2000) and spinner (9999). */
+    z-index: 1650;
 }
 
 .bottomRightContainer.initialized {
@@ -722,13 +824,216 @@ bottom: 10px;
     font-size: 14px;
     color: #100023;
     bottom: 46px;
+    overflow-x: hidden;
     overflow-y: auto;
-    left: 32px;
-    right: auto;
-    max-width: 116px;
-    overflow-y: auto;
+    /* Open leftwards from the right-hand controls so it stays inside the player;
+       max-height/max-width are tightened to the player's free space on open. */
+    left: auto;
+    right: 0;
+    max-width: 180px;
+    box-sizing: border-box;
     white-space: nowrap;
-    text-overflow: ellipsis;        
+    text-overflow: ellipsis;
+}
+
+/* Long track names end in "…" (full name in the tooltip) instead of being cut. */
+.subtitle-menu > button,
+.audio-menu > button {
+    flex-shrink: 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-align: left;
+}
+
+/* Small players: tighter rows so more of the list fits above the controls. */
+.mobile > .subtitle-menu,
+.mobile .audio-menu {
+    font-size: 13px;
+    padding: 4px 6px;
+}
+
+.parent .mobile > .subtitle-menu > button.subtitleSelectorButtons,
+.parent .mobile > .subtitle-menu > button.offSubtitles,
+.parent .mobile .audio-menu > button.audioSelectorButtons {
+    padding: 4px 10px 4px 20px;
+    margin: 1px 0;
+}
+
+/* ---- Settings-menu theme pieces: hidden in the classic theme ---- */
+.menuHeader,
+.qualityRecommended,
+.qualityMoreToggle {
+    display: none;
+}
+
+/* ---- menu-theme="glass": translucent panel, accent + primary colours ---- */
+.parent.menuThemeGlass :is(.resolution-menu, .audio-menu, .subtitle-menu) {
+    /* Frosted mid-grey; override with --menu-glass-background / --menu-glass-blur. */
+    background: var(--menu-glass-background, rgba(60, 60, 70, 0.32));
+    -webkit-backdrop-filter: blur(var(--menu-glass-blur, 24px)) saturate(160%);
+    backdrop-filter: blur(var(--menu-glass-blur, 24px)) saturate(160%);
+    color: var(--primary-color) !important;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+    border-radius: 10px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+    padding: 4px 6px 6px;
+    font-size: 13px;
+    bottom: 50px;
+}
+
+.parent.menuThemeGlass .menuHeader {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    grid-column: 1 / -1;
+    padding: 6px 2px 7px 6px;
+    margin-bottom: 4px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.16);
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: default;
+}
+
+.menuHeaderIcon {
+    display: inline-flex;
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+}
+
+/* The audio menu sits inside its toggle button, whose icon rules would
+   otherwise resize and shift these icons. */
+.parent .menuHeader svg {
+    display: block;
+    width: 100% !important;
+    height: 100% !important;
+    margin: 0 !important;
+    transform: none !important;
+    filter: none !important;
+}
+
+.menuHeaderTitle {
+    line-height: 1;
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.menuHeaderClose {
+    display: inline-flex;
+    width: 18px;
+    height: 18px;
+    padding: 3px;
+    margin-left: 8px;
+    flex-shrink: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: inherit;
+    opacity: 0.7;
+    cursor: pointer;
+}
+
+.menuHeaderClose:hover {
+    opacity: 1;
+    background: rgba(255, 255, 255, 0.12);
+}
+
+/* Rows: light text, soft hover, accent-tinted selection with a check mark. */
+.parent.menuThemeGlass :is(.qualitySelectorButtons, .audioSelectorButtons, .subtitleSelectorButtons, .offSubtitles) {
+    /* Room for the check mark: mark at 9-15px, text from 26px. */
+    padding-left: 26px !important;
+    color: var(--primary-color);
+    background: transparent;
+    border-radius: 6px;
+    margin: 1px 0;
+}
+
+.parent.menuThemeGlass :is(.qualitySelectorButtons, .audioSelectorButtons, .subtitleSelectorButtons, .offSubtitles):hover {
+    background: rgba(255, 255, 255, 0.12);
+    color: var(--primary-color);
+    border-radius: 6px;
+}
+
+.parent.menuThemeGlass :is(.qualitySelectorButtons, .audioSelectorButtons, .subtitleSelectorButtons, .offSubtitles).active {
+    background: color-mix(in srgb, var(--accent-color) 55%, transparent);
+    font-weight: 600;
+}
+
+.parent.menuThemeGlass :is(.qualitySelectorButtons, .audioSelectorButtons, .subtitleSelectorButtons, .offSubtitles).active::before,
+.parent.menuThemeGlass :is(.qualitySelectorButtons, .audioSelectorButtons, .subtitleSelectorButtons, .offSubtitles).active:hover::before {
+    width: 3px;
+    height: 7px;
+    left: 10px;
+    top: calc(50% - 5px);
+    border-radius: 0;
+    background: transparent;
+    border: solid var(--primary-color);
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+}
+
+.parent.menuThemeGlass .subtitleSelectorButtons:not(.active):hover::before {
+    background: transparent;
+}
+
+/* Quality rows read left to right in the glass theme. */
+.parent.menuThemeGlass .resolution-menu .qualityName,
+.parent.menuThemeGlass .resolution-menu .qualityPlain .qualityName {
+    grid-column: 1;
+    justify-self: start;
+}
+
+.parent.menuThemeGlass .qualitySelectorButtons:hover .qualityBadge {
+    border-color: var(--accent-color);
+    background: var(--accent-color);
+    color: var(--primary-color);
+}
+
+.parent.menuThemeGlass .qualityRecommended {
+    display: inline-block;
+    grid-column: 2;
+    justify-self: end;
+    font-size: 8px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    line-height: 1;
+    padding: 3px 6px;
+    border-radius: 999px;
+    background: var(--accent-color);
+    color: var(--primary-color);
+}
+
+.parent.menuThemeGlass .resolution-menu:not(.expanded) .qualityMoreRow:not(.active) {
+    display: none;
+}
+
+.parent.menuThemeGlass .qualityMoreToggle {
+    display: flex;
+    grid-column: 1 / -1;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    margin-top: 4px;
+    padding: 7px 0 3px;
+    border: 0;
+    border-top: 1px solid rgba(255, 255, 255, 0.16);
+    background: transparent;
+    color: var(--primary-color);
+    opacity: 0.8;
+    font-size: 11px;
+    cursor: pointer;
+}
+
+.parent.menuThemeGlass .qualityMoreToggle:hover {
+    opacity: 1;
+}
+
+.parent.menuThemeGlass .resolution-menu.expanded .qualityMoreChevron {
+    transform: rotate(180deg);
 }
 
 .timeDisplay {

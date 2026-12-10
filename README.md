@@ -1114,6 +1114,35 @@ For Example:
 </fastpix-player>
 ```
 
+## Menu theme:
+
+The `menu-theme` attribute sets the style of the quality, audio and subtitle menus.
+
+| Value | Look |
+|---|---|
+| `classic` (default) | Solid menu in `primary-color`, with the selected item marked by an `accent-color` dot. |
+| `glass` | Translucent, blurred menu with a header and close button, a check mark on the selected item and a "Recommended" label on Auto. When there are more than seven qualities, the extra ones fold under "More qualities". |
+
+```html
+<fastpix-player
+  playback-id="your-playback-id"
+  menu-theme="glass"
+  accent-color="#5D09C7"
+  primary-color="#FFFFFF">
+</fastpix-player>
+```
+
+In the glass theme, `primary-color` is the text colour and `accent-color` tints the selected item. You can change `menu-theme` at any time; the menus update straight away.
+
+Adjust the glass panel with CSS variables:
+
+```css
+fastpix-player {
+  --menu-glass-background: rgba(60, 60, 70, 0.32); /* panel colour and transparency */
+  --menu-glass-blur: 24px;                         /* blur of the video behind the menu */
+}
+```
+
 ### Customizations using CSS variables:
 
 The options mentioned below help customize the visibility of different UI controls, enabling you to create a minimalistic or fully-featured player interface according to your needs.
@@ -1141,6 +1170,10 @@ The options mentioned below help customize the visibility of different UI contro
 - `--resolution-selector` : Hides or shows the resolution selector for video quality control.
 
 - `--playback-rate-button` : Hides or shows the playback rate button for adjusting video speed.
+
+- `--menu-glass-background` : Background of the quality, audio and subtitle menus when `menu-theme="glass"` (default `rgba(60, 60, 70, 0.32)`).
+
+- `--menu-glass-blur` : Blur behind those menus when `menu-theme="glass"` (default `24px`).
 
 - `--progress-bar` : Toggles the visibility of the progress bar.
 

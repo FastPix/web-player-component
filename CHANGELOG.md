@@ -2,6 +2,29 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.0.26]
+
+### Settings menus that fit any player size, glass menu theme and audio switching fix
+
+**New**
+
+- **`menu-theme` attribute** – set `menu-theme="glass"` for translucent quality, audio and subtitle menus with a header, a check mark on the selected item and a "Recommended" label on Auto. When a video has more than seven qualities, the extra ones fold under "More qualities". `classic` (the default) keeps the current look.
+- **Glass theme styling** – new CSS variables `--menu-glass-background` and `--menu-glass-blur`. The theme also uses your `accent-color` and `primary-color`.
+- **Quality badges** – the quality menu marks resolutions with HD, FHD, 2K and 4K badges, from highest to lowest. When two qualities share a resolution, they're labelled Standard and High instead of showing their bitrate (hover a row to see it).
+
+**Improved**
+
+- **Menus fit inside the player** – the quality, audio and subtitle menus no longer get cut off on small players (320×200 and mobile sizes) or at 1024 and 1440 layouts. They open scrolled to the selected item, and long track names end in "…" with the full name on hover.
+- **Easier-to-read menus on small players** – larger text and more spacing in the classic theme, and resolutions line up in one column.
+- **Clearer subtitles** – larger text on medium and small players, a darker background, and lines that use up to 80% of the player's width instead of 50%. On small players, subtitles fade while the controls are visible and move to the top when paused, so they don't cover the play button.
+- **Container resizing** – the player now updates its layout when its container changes size, not only when the browser window does.
+
+**Fixed**
+
+- **Audio track switching** – choosing a language from the audio menu now works on videos with separate audio for each quality level. Previously the menu showed the new language, but the original audio kept playing. The chosen language now also stays selected when the quality changes.
+- **Smoother audio switching, especially in Safari** – while a video plays, the current audio keeps playing until the new language is ready, instead of being cleared first. Safari could go silent or pause for seconds after a switch on slower connections; in testing with a slow network, the silent gap went from about 3 seconds to none.
+- The centre play/pause button no longer appears on top of an open settings menu.
+
 ## [1.0.25]
 
 ### H.265 support, smoother seeking and refreshed controls
@@ -103,7 +126,7 @@ All first-party endpoints baked into the player have moved from the `.io` TLD to
 
 ### Spritesheet hover previews
 
-- **`spritesheet-src`** – overrides the host that serves the hover-preview spritesheet and poster `thumbnail.jpg`. Defaults to `images.fastpix.io`. Accepts a bare host (e.g. `images.fastpix.co`) or a full URL; trailing slashes are stripped and `https://` is added when no scheme is supplied. Previously a bare host was concatenated as a relative path against the page origin, producing 404s like `http://<your-site>/images.fastpix.co/<id>/thumbnail.jpg`.
+- **`spritesheet-src`** – overrides the host that serves the hover-preview spritesheet and poster `thumbnail.jpg`. Defaults to `images.fastpix.io`. Accepts a bare host (e.g. `images.example.com`) or a full URL; trailing slashes are stripped and `https://` is added when no scheme is supplied. Previously a bare host was concatenated as a relative path against the page origin, producing 404s like `http://<your-site>/images.example.com/<id>/thumbnail.jpg`.
 - **`enable-advanced-spritesheet`** – boolean. Switches hover previews from the default sheet to the higher-density advanced sheet (`advanced-spritesheet.json/.jpg`). More frame-accurate scrubbing at the cost of a larger image download.
 - **`advanced-spritesheet-interval`** – integer `1`–`10`. Seconds between consecutive tiles on the advanced spritesheet (passed as `?interval=N` on the JSON and JPG requests). Out-of-range or non-numeric values are ignored and the API default of `10` is used. Has no effect unless `enable-advanced-spritesheet` is also present.
 

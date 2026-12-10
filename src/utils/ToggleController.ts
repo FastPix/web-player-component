@@ -1,6 +1,8 @@
 import { EnterFullScreenIcon } from "../icons/FullScreenIcon/index";
 import { PauseIcon, PlayIcon } from "../icons/PlayPauseIcon/index";
 import { documentObject } from "./CustomElements";
+import { createMenuHeader } from "./MenuTheme";
+import { CaptionIcon } from "../icons/CaptionIcon/index";
 import { showError } from "./ErrorElement";
 import { changeSubtitleTrack, disableAllSubtitles } from "./SubtitleHandler";
 import {
@@ -102,6 +104,7 @@ function toggleFullScreen(context: any) {
 function toggleAudioMenu(context: any) {
   if (context.audioMenu.style.display === "none") {
     context.audioMenu.style.display = "flex";
+    fitMenuInPlayer(context, context.audioMenu);
   } else {
     context.audioMenu.style.display = "none";
   }
@@ -109,9 +112,42 @@ function toggleAudioMenu(context: any) {
 
 function toggleResolutionMenu(context: any) {
   if (context.resolutionMenu.style.display === "none") {
-    context.resolutionMenu.style.display = "flex";
+    context.resolutionMenu.classList.remove("expanded"); // reopen folded
+    // Grid: every row shares the menu's resolution and badge columns.
+    context.resolutionMenu.style.display = "grid";
+    fitMenuInPlayer(context, context.resolutionMenu);
   } else {
     context.resolutionMenu.style.display = "none";
+  }
+}
+
+// Limit an open menu to the space between its anchor and the player's top and
+// left edges, so on small players it scrolls instead of being clipped.
+function fitMenuInPlayer(context: any, menu: HTMLElement) {
+  const player = context.wrapper as HTMLElement | undefined;
+  if (!player || !menu) return;
+  menu.style.maxHeight = "";
+  menu.style.maxWidth = "";
+  const playerRect = player.getBoundingClientRect();
+  const menuRect = menu.getBoundingClientRect();
+  if (!playerRect.height || !menuRect.height) return;
+  const margin = 6;
+  const height = menuRect.bottom - playerRect.top - margin;
+  const width = menuRect.right - playerRect.left - margin;
+  // Keep any narrower max-width the stylesheet sets (e.g. audio/subtitle cap).
+  const cssMax = parseFloat(getComputedStyle(menu).maxWidth);
+  const cap = Number.isFinite(cssMax) ? Math.min(width, cssMax) : width;
+  if (height > 0) menu.style.maxHeight = `${Math.floor(height)}px`;
+  if (cap > 0) menu.style.maxWidth = `${Math.floor(cap)}px`;
+
+  // A scrolling menu opens with the selected row in view (e.g. 144p at the
+  // bottom of a long quality list), not always at the top.
+  menu.scrollTop = 0;
+  const active = menu.querySelector(".active") as HTMLElement | null;
+  if (active && menu.scrollHeight > menu.clientHeight) {
+    const top =
+      active.offsetTop - (menu.clientHeight - active.offsetHeight) / 2;
+    menu.scrollTop = Math.max(0, top);
   }
 }
 
@@ -445,6 +481,12 @@ function toggleSubtitlesMenu(context: any) {
     context.subtitleMenu.firstChild.remove();
   }
 
+  context.subtitleMenu.appendChild(
+    createMenuHeader("Subtitles", CaptionIcon, () => {
+      context.subtitleMenu.style.display = "none";
+    })
+  );
+
   const hideSubtitlesButton = documentObject.createElement("button");
   hideSubtitlesButton.textContent = "Off";
   hideSubtitlesButton.className = "offSubtitles";
@@ -490,11 +532,13 @@ function toggleSubtitlesMenu(context: any) {
   context.subtitleMenu.className = "subtitle-menu";
   context.subtitleMenu.style.flexDirection = "column";
   context.subtitleMenu.style.color = "#000";
+  fitMenuInPlayer(context, context.subtitleMenu);
 }
 
 function hideShowSubtitlesMenu(context: any) {
   if (context.subtitleMenu.style.display === "none") {
     context.subtitleMenu.style.display = "flex";
+    fitMenuInPlayer(context, context.subtitleMenu);
   } else {
     context.subtitleMenu.style.display = "none";
   }

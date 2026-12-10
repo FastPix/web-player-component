@@ -15,8 +15,11 @@
                                        (denser tiles, more frame-accurate scrubbing).
       advanced-spritesheet-interval  : seconds between tiles, integer 1–10 (default 10).
                                        Ignored unless enable-advanced-spritesheet is set.
+      custom-domain / spritesheet-src: optional. Only needed when the video is served from
+                                       your own domain; custom-domain changes the stream host
+                                       only, so set spritesheet-src to the matching images host.
     -->
-    <fastpix-player playback-id="your-playback-id"
+    <fastpix-player playback-id="YOUR_PLAYBACK_ID"
         preload="auto"
         enable-advanced-spritesheet
         advanced-spritesheet-interval="2"
