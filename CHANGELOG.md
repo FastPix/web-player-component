@@ -2,6 +2,34 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.0.27]
+
+### Steadier live streams, more accurate loading spinner and glass theme for every menu
+
+**New**
+
+- **Glass theme for the speed and playlist menus** – with `menu-theme="glass"`, the playback speed menu and playlist panel now match the quality, audio and subtitle menus, each with a header and close button. The `classic` theme is unchanged.
+
+**Improved**
+
+- **Live streams recover on their own** – when a live stream that was playing hits a serious network or playback error, the player keeps the loading spinner up and retries up to five times (about 30 seconds or more) before showing an error. If the viewer loses their internet connection, the player shows an offline message, keeps trying, and resumes at the live point when the connection returns, without a page refresh. This also works when the browser wrongly reports that it is online, for example behind a VPN. Expired or invalid tokens, DRM errors and unsupported codecs still show an error straight away.
+- **Lower memory use on long live streams** – the player keeps 30 seconds of already-played live video instead of 90. On-demand videos still keep 90 seconds.
+- **More accurate loading spinner** – the spinner stays until the picture actually moves, so you no longer see a frozen frame without one after a seek. It also no longer flashes for very short pauses (under 0.4 seconds) during playback.
+
+**Fixed**
+
+- **Sound playing over a frozen picture** – when the video ran out of buffer on a slow connection, the sound could carry on over a frozen picture. Sound and picture now stop together and resume together.
+- **Missing spinner while buffering** – the loading spinner could disappear as soon as buffering started, so the player looked stuck. It now stays until playback resumes.
+- **Clearer message when a live stream is off air** – opening a live stream that isn't running now shows "Stream is inactive" instead of "Invalid Playback URL".
+- **Clearer error messages** – viewers now see "Stream is inactive", "Invalid token" or "The video you are trying to access is not available" where these apply, instead of a general loading error.
+- **Repeated requests on live streams** – a failed live request could set off a rapid loop of new ones, causing high CPU use and `net::ERR_INSUFFICIENT_RESOURCES` errors in Chrome.
+- **Play clicks during loading** – pressing play before the stream had finished loading could leave the video paused behind a spinner.
+- **Duplicate downloads** – the player could keep downloading video in the background that was never played, using extra data and memory.
+- The loading spinner no longer shows behind error messages.
+- The play/pause button no longer stays highlighted after the first play click.
+- The shading behind the controls no longer has rounded bottom corners on a square player. It now follows `--player-border-radius`.
+- Long playlist sessions no longer do extra work for each video that has been played.
+
 ## [1.0.26]
 
 ### Settings menus that fit any player size, glass menu theme and audio switching fix

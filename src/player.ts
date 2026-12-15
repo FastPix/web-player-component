@@ -1,5 +1,6 @@
 import { videoListeners } from "./utils/VideoListeners";
-import { applyMenuTheme } from "./utils/MenuTheme";
+import { applyMenuTheme, createMenuHeader } from "./utils/MenuTheme";
+import { SpeedIcon } from "./icons/SpeedIcon/index";
 import type { VideoCodecChoice } from "./utils/codecSelection.js";
 import { KeyBoardInputManager } from "./utils/KeyboardHandler";
 import {
@@ -295,6 +296,12 @@ function setupPlaybackRates(self: any): void {
   self.playbackRateDiv = documentObject.createElement("div");
   self.playbackRateDiv.className = "playbackRate-menu";
   self.playbackRateDiv.style.display = "none";
+  // Header shows only in the glass theme (hidden by CSS in classic).
+  self.playbackRateDiv.appendChild(
+    createMenuHeader("Playback speed", SpeedIcon, () => {
+      self.playbackRateDiv.style.display = "none";
+    })
+  );
 
   const defaultRate = parseAndSetDefaultPlaybackRate(
     self.defaultPlaybackRateAttribute
@@ -1432,8 +1439,11 @@ export class FastPixPlayer extends windowObject.HTMLElement {
 
     this._src = getSRC();
 
-    this.video.src = this._src ?? "";
-    this.video.load();
+    // No `video.src = this._src` here: setStreamUrl → initializeHLS already
+    // attached hls.js (MSE) or, on native-HLS browsers, set video.src itself.
+    // Overwriting it with the .m3u8 URL detached hls.js's MediaSource while
+    // hls.js kept downloading into it (double network + buffer memory), and
+    // cancelled any pending play().
     this.video.addEventListener(
       "canplay",
       () => {

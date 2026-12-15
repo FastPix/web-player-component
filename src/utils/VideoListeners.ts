@@ -13,9 +13,14 @@ import {
 import {
   hideLoader,
   hideLoaderWhenIdle,
+  hideLoaderWhenFramesMove,
+  showLoaderAfterDelay,
   hideMenus,
   showLoader,
 } from "./DomVisibilityManager";
+
+/** Grace before showing the loader for a stall in the middle of playback. */
+const STALL_LOADER_GRACE_MS = 400;
 import {
   adjustCurrentTimeBy,
   isChromeBrowser,
@@ -310,7 +315,15 @@ const videoListeners = (context: any) => {
       context.isLoading = true;
       context.isBuffering = true;
       context.awaitingPlayback = true;
-      showLoader(context);
+      // Mid-playback stalls are often a few hundred ms (live, low latency):
+      // flashing the spinner for those reads as a glitch. Give them a short
+      // grace; the start of playback and seeks still show it at once.
+      const v = context.video;
+      if (v.played.length > 0 && !v.seeking) {
+        showLoaderAfterDelay(context, STALL_LOADER_GRACE_MS);
+      } else {
+        showLoader(context);
+      }
       // Do NOT disable play/pause button; allow user to interrupt buffering/hotspot waits
       context.playPauseButton.disabled = false;
     });
@@ -354,8 +367,10 @@ const videoListeners = (context: any) => {
       // During a seek hold `playing` can fire while the clock is still frozen
       // at rate 0; the hold takes the loader down when it restores the rate.
       if (!isSeekHoldActive(context)) {
-        context.awaitingPlayback = false;
-        if (isDurationAvailable(context)) hideLoader(context);
+        // Hide once frames actually move, not at `playing` (see
+        // hideLoaderWhenFramesMove): avoids a frozen frame with no loader.
+        if (isDurationAvailable(context)) hideLoaderWhenFramesMove(context);
+        else context.awaitingPlayback = false;
       }
 
       cleanupOverlayAndControls(context);
@@ -553,7 +568,12 @@ const videoListeners = (context: any) => {
         timeupdateRafId = null;
         if (
           !context.video.paused &&
-          context.video.readyState >= 2 &&
+          !context.video.seeking &&
+          !isSeekHoldActive(context) &&
+          // Not HAVE_CURRENT_DATA: a last timeupdate arrives right after
+          // `waiting`, and hiding the loader then left the whole stall
+          // looking like a frozen player.
+          context.video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA &&
           isDurationAvailable(context)
         ) {
           hideLoader(context);

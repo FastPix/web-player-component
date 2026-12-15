@@ -2,7 +2,7 @@ import type { HlsConfig } from "hls.js";
 import type HlsInstanceType from "hls.js";
 
 import { getHlsConstructor, loadHlsFromCdn } from "./loadHlsFromCdn.js";
-import { hideError, showError } from "./ErrorElement.js";
+import { hideError, showError, LIVE_INACTIVE_MESSAGE } from "./ErrorElement.js";
 import {
   hideLoader,
   hideLoaderWhenIdle,
@@ -47,13 +47,22 @@ export function startFragPrefetchForStreamType(
  * instance we create, after `configHls`.
  * - lowLatencyMode is for live (LL-HLS part loading, live-edge targeting);
  *   on VOD it only adds overhead, so it's off for on-demand.
+ * - backBufferLength: live has no seek bar, so already-played video is only
+ *   needed for a short rewind. Keeping 90s of it (the VOD value) on a long
+ *   live session holds tens of MB of SourceBuffer memory in Chrome for nothing
+ *   and brings the buffer closer to its quota. VOD keeps 90s for seeking back.
  */
 export function streamTypeHlsOverrides(
   streamType: string | null | undefined
-): Pick<HlsConfig, "startFragPrefetch" | "lowLatencyMode"> {
+): Pick<
+  HlsConfig,
+  "startFragPrefetch" | "lowLatencyMode" | "backBufferLength"
+> {
+  const isVod = streamType === "on-demand";
   return {
     startFragPrefetch: startFragPrefetchForStreamType(streamType),
-    lowLatencyMode: streamType !== "on-demand",
+    lowLatencyMode: !isVod,
+    backBufferLength: isVod ? 90 : 30,
   };
 }
 
@@ -373,7 +382,10 @@ function setupErrorHandling(context: any, streamType: string | null) {
   };
 
   const handleOnline = () => {
-    if (fatalFragLoadCheck) {
+    if (resumeLiveAfterOffline()) {
+      isLoadingAllowed = true;
+      networkErrorLogged = false;
+    } else if (fatalFragLoadCheck) {
       showError(
         context,
         "A fatal error occurred previously while loading a fragment. Please refresh the page to try again."
@@ -394,10 +406,7 @@ function setupErrorHandling(context: any, streamType: string | null) {
       );
     }
     if (isChromecastConnected()) return;
-    showError(
-      context,
-      "You are currently offline. Please connect to a network to continue watching."
-    );
+    showError(context, OFFLINE_MESSAGE);
     isLoadingAllowed = false;
   };
 
@@ -485,9 +494,10 @@ function setupErrorHandling(context: any, streamType: string | null) {
           context,
           "A problem occurred while buffering media. Playback cannot continue."
         );
-      } else {
-        setTimeout(() => requestAnimationFrame(() => retryHLSLoad()), 1000);
       }
+      // Non-fatal media errors (e.g. BUFFER_STALLED_ERROR on every stall) are
+      // handled by hls.js's gap/stall controller. A startLoad() per stall
+      // restarted every loader and re-requested playlists on each hiccup.
     }
 
     // Handle network errors
@@ -499,43 +509,267 @@ function setupErrorHandling(context: any, streamType: string | null) {
         );
         networkErrorLogged = true;
       } else {
-        retryHLSLoad();
         networkErrorLogged = false;
+        // Non-fatal: hls.js is already retrying with its own backoff, so do
+        // nothing. Calling startLoad() here restarted every loader at once:
+        // each failed live playlist request fired a new one immediately, a
+        // self-sustaining storm that ended in net::ERR_INSUFFICIENT_RESOURCES
+        // and Chrome CPU spikes. Fatal live errors go through liveRetry().
       }
     }
   }
 
+  // ── Live: retry fatal errors in place instead of asking for a reload ──
+  // Exponential backoff (1s, 2s, 4s, 8s, 16s ≈ 31s) with the loader up; once
+  // the threshold is passed the normal error UI is shown. Any buffered
+  // fragment resets the count, so later hiccups get the full budget again.
+  const hls = context.hls;
+  const H = HlsApi();
+  let liveRetryAttempt = 0;
+  let liveRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The error being retried, or held until the connection returns. */
+  let liveRetryEvent: any = null;
+  let liveRecovering = false;
+  let liveHasPlayed = false;
+  /** Offline message shown because requests fail, not by an offline event. */
+  let liveConnectionLost = false;
+
+  const clearConnectionLost = () => {
+    if (!liveConnectionLost) return;
+    liveConnectionLost = false;
+    hideError(context);
+    if (context.awaitingPlayback) showLoader(context);
+  };
+
+  /**
+   * The request never got an answer. navigator.onLine can't be trusted for
+   * this: it stays true behind a VPN or virtual network adapter, and while
+   * DevTools throttling is on. Only once the stream has played, so a blocked
+   * or misconfigured stream still ends in an error.
+   */
+  const isConnectionFailure = (event: any): boolean =>
+    liveHasPlayed &&
+    event.type === H.ErrorTypes.NETWORK_ERROR &&
+    !event.response?.code &&
+    /Load(Error|TimeOut)$/.test(String(event.details ?? ""));
+
+  const isUnrecoverable = (event: any): boolean => {
+    const code = event?.response?.code;
+    if (code === 401 || code === 403) return true; // bad/expired token
+    const details = String(event?.details ?? "");
+    if (/^key/i.test(details)) return true; // DRM / key system
+    // Nothing has played: nobody is streaming. Once it has, a missing playlist
+    // is more likely a brief encoder or CDN hiccup and worth retrying.
+    if (!liveHasPlayed && isLivePlaylistGone(event)) return true;
+    return /INCOMPATIBLE_CODECS/i.test(details);
+  };
+
+  /**
+   * After an outage about as long as the live window, the new playlist shares
+   * no segments with the old one. hls.js can then place audio on the wrong
+   * timeline and never load it, leaving the player buffering for good. Loading
+   * the source again rebuilds both timelines at the live edge.
+   */
+  const reloadLiveSource = () => {
+    const level = hls.autoLevelEnabled ? -1 : hls.loadLevel;
+    const audio = hls.audioTracks?.[hls.audioTrack];
+    if (level >= 0) {
+      hls.once(H.Events.MANIFEST_PARSED, () => {
+        hls.loadLevel = level;
+      });
+    }
+    if (audio && hls.audioTracks.length > 1) {
+      hls.once(H.Events.AUDIO_TRACKS_UPDATED, () => {
+        const index = hls.audioTracks.findIndex(
+          (t: any) => t.name === audio.name && t.lang === audio.lang
+        );
+        if (index >= 0) hls.audioTrack = index;
+      });
+    }
+    // Swapping the source stops playback without a `pause` event; this makes
+    // onFragBuffered resume it.
+    if (!context.video.paused) context.awaitingPlayback = true;
+    liveEndSN = null;
+    installCodecFilter(context); // as before every loadSource
+    hls.loadSource(hls.url);
+  };
+
+  /** Last segment number of the newest live playlist, per loaded source. */
+  let liveEndSN: number | null = null;
+  const onLiveLevelLoaded = (_name: string, data: any) => {
+    const details = data?.details;
+    clearConnectionLost();
+    if (!details?.live) return;
+    const previousEndSN = liveEndSN;
+    liveEndSN = details.endSN;
+    if (previousEndSN === null || details.startSN <= previousEndSN) return;
+    // Back after a long gap. Wait for hls.js to finish this event first. Until
+    // now the buffered video kept playing; nothing in it can be continued.
+    setTimeout(() => {
+      if (context.hls !== hls || !hls.url) return;
+      liveRecovering = true;
+      showLoader(context);
+      reloadLiveSource();
+    }, 0);
+  };
+
+  const recoverLive = (event: any) => {
+    if (context.hls !== hls) return; // instance replaced or destroyed
+    try {
+      if (event.type === H.ErrorTypes.MEDIA_ERROR) {
+        hls.recoverMediaError();
+      } else if (
+        event.type === H.ErrorTypes.NETWORK_ERROR &&
+        hls.levels?.length
+      ) {
+        hls.startLoad(-1); // playlists known: resume loading at live edge
+      } else if (hls.url) {
+        reloadLiveSource(); // manifest never arrived: fetch it again
+      }
+    } catch {
+      /* next error, if any, comes back through liveRetry */
+    }
+  };
+
+  /** Returns true when the error was taken over by a scheduled retry. */
+  const liveRetry = (event: any): boolean => {
+    if (streamType === "on-demand" || !event.fatal) return false;
+    if (isUnrecoverable(event)) return false;
+    if (!navigator.onLine) {
+      // Retrying is pointless and the normal error path destroys hls.js, so
+      // hold the error. The offline message stays up until handleOnline.
+      if (liveRetryTimer) clearTimeout(liveRetryTimer);
+      liveRetryTimer = null;
+      liveRetryEvent = event;
+      return true;
+    }
+    if (liveRetryTimer) return true; // a retry is already pending
+    const connectionFailure = isConnectionFailure(event);
+    if (!connectionFailure && liveConnectionLost) {
+      // The server answers again, if only with an error: that gets its own
+      // full set of retries.
+      clearConnectionLost();
+      liveRetryAttempt = 0;
+    }
+    let delay = LIVE_RETRY_BASE_MS * 2 ** liveRetryAttempt;
+    if (connectionFailure) {
+      // Keep trying for as long as the connection is down, so playback comes
+      // back by itself. The first retry is silent, in case it was a blip.
+      delay = Math.min(delay, LIVE_RECONNECT_MAX_MS);
+      if (liveRetryAttempt > 0 && !liveConnectionLost) {
+        liveConnectionLost = true;
+        showError(context, OFFLINE_MESSAGE);
+      }
+    } else if (liveRetryAttempt >= LIVE_RETRY_MAX) {
+      return false;
+    }
+    liveRetryAttempt++;
+    if (context.debugAttribute) {
+      // Indirect ref so the build's `drop: ["console"]` keeps this log.
+      globalThis.console?.warn(
+        `[fastpix-player] live ${event.details}: retry ${liveRetryAttempt} in ${delay}ms`
+      );
+    }
+    showLoader(context);
+    liveRecovering = true;
+    liveRetryEvent = event;
+    liveRetryTimer = setTimeout(() => {
+      liveRetryTimer = null;
+      // Offline by now: keep the error for handleOnline.
+      if (!navigator.onLine) return;
+      liveRetryEvent = null;
+      recoverLive(event);
+    }, delay);
+    return true;
+  };
+
+  /** Back online with a live error held or waiting: recover now. */
+  const resumeLiveAfterOffline = (): boolean => {
+    const event = liveRetryEvent;
+    if (!event) return false;
+    if (liveRetryTimer) clearTimeout(liveRetryTimer);
+    liveRetryTimer = null;
+    liveRetryEvent = null;
+    liveRetryAttempt = 0; // the outage shouldn't use up the retries
+    liveRecovering = true;
+    liveConnectionLost = false;
+    hideError(context);
+    showLoader(context);
+    recoverLive(event);
+    return true;
+  };
+
+  const onFragBuffered = () => {
+    liveHasPlayed = true;
+    if (!liveRecovering) return;
+    liveRecovering = false;
+    liveRetryAttempt = 0;
+    // recoverMediaError/loadSource can swap the MediaSource, which silently
+    // cancels a pending play(). If the viewer was still waiting, resume.
+    // Only after a live retry, so on-demand and playlist switches (which own
+    // their play/pause through canplay) are never touched.
+    if (context.awaitingPlayback && context.video.paused) {
+      context.video.play().catch(() => {});
+    }
+  };
+  if (streamType !== "on-demand") {
+    hls.on(H.Events.FRAG_BUFFERED, onFragBuffered);
+    hls.on(H.Events.LEVEL_LOADED, onLiveLevelLoaded);
+  }
+
+  // hls.js calls listeners with (event name, error data).
+  const onHlsError = (_name: string, event: any) => {
+    // Being retried in H.264 (codecSelection.ts installDrmCodecFallback).
+    if (event.fpCodecFallback) return;
+    // Live: keep the loader up and retry before showing any error.
+    if (liveRetry(event)) return;
+    // Specific messages first: showError keeps the first one it is given.
+    if (streamType === "on-demand") {
+      handleOnDemandErrors(context, event);
+    } else {
+      handleLiveStreamErrors(context, event);
+    }
+
+    if (event.fatal) {
+      console.error("Fatal Hls error DD:", event.details);
+
+      fatalErrorHandling(context, event.details);
+    } else {
+      keySystemErrorHandlingNonFatal(context, event.details);
+    }
+
+    if (streamType !== "on-demand") {
+      mediaErrorHandlingNonFatal(context, event.fatal, event.type);
+    }
+  };
+  hls.on(H.Events.ERROR, onHlsError);
+
   window.addEventListener("online", handleOnline);
   window.addEventListener("offline", handleOffline);
+  // Also unhook this instance's hls handlers, so a later setupErrorHandling
+  // (new source on the same hls instance) doesn't stack a second retry loop.
   context.__fpHlsNetworkListenersTeardown = () => {
     window.removeEventListener("online", handleOnline);
     window.removeEventListener("offline", handleOffline);
-  };
-
-  context.hls.on(
-    HlsApi().Events.ERROR,
-    (data: { details: any; type?: any; fatal?: any }, event: any) => {
-      // Being retried in H.264 (codecSelection.ts installDrmCodecFallback).
-      if (event.fpCodecFallback) return;
-      // Check for fatal errors
-      if (event.fatal) {
-        console.error("Fatal Hls error DD:", event.details);
-
-        fatalErrorHandling(context, event.details);
-      } else {
-        keySystemErrorHandlingNonFatal(context, event.details);
-      }
-
-      // Handle specific error cases for different stream types
-      if (streamType === "on-demand") {
-        handleOnDemandErrors(context, data);
-      } else {
-        handleLiveStreamErrors(context, data);
-        mediaErrorHandlingNonFatal(context, event.fatal, event.type);
-      }
+    if (liveRetryTimer) clearTimeout(liveRetryTimer);
+    liveRetryTimer = null;
+    liveRetryEvent = null;
+    try {
+      hls.off(H.Events.ERROR, onHlsError);
+      hls.off(H.Events.FRAG_BUFFERED, onFragBuffered);
+      hls.off(H.Events.LEVEL_LOADED, onLiveLevelLoaded);
+    } catch {
+      /* instance already destroyed */
     }
-  );
+  };
 }
+
+const LIVE_RETRY_MAX = 5;
+const LIVE_RETRY_BASE_MS = 1000;
+/** Longest wait between attempts while the connection is down. */
+const LIVE_RECONNECT_MAX_MS = 5000;
+const OFFLINE_MESSAGE =
+  "You are currently offline. Please connect to a network to continue watching.";
 
 // Function to handle on-demand errors
 // Handle non-fatal key system (DRM) errors by attempting media recovery.
@@ -550,7 +784,8 @@ function keySystemErrorHandlingNonFatal(context: any, details: any) {
 }
 
 function handleOnDemandErrors(context: any, data: any) {
-  if (data.fatal) {
+  // A licence server's status says nothing about the video itself.
+  if (data.fatal && !isKeyError(data)) {
     if (data.response?.code === 404) {
       showError(
         context,
@@ -565,17 +800,31 @@ function handleOnDemandErrors(context: any, data: any) {
   }
 }
 
-// Function to handle live stream errors
+/** DRM / key system errors have their own messages. */
+function isKeyError(data: any): boolean {
+  return /^key/i.test(String(data?.details ?? ""));
+}
+
+/** FastPix answers 400 ("stream is currently inactive") or 404 when off air. */
+function isLivePlaylistGone(data: any): boolean {
+  const D = HlsApi().ErrorDetails;
+  const code = data?.response?.code;
+  return (
+    (code === 400 || code === 404) &&
+    (data.details === D.MANIFEST_LOAD_ERROR ||
+      data.details === D.LEVEL_LOAD_ERROR)
+  );
+}
+
+// Function to handle live stream errors. Runs once retrying is over or
+// pointless, so a missing playlist here means the stream is off air.
 function handleLiveStreamErrors(context: any, data: any) {
-  if (data.fatal) {
-    if (
-      data.response?.code === 404 &&
-      data.details === HlsApi().ErrorDetails.MANIFEST_LOAD_ERROR
-    ) {
-      showError(context, "No live stream is currently active on this channel.");
-    } else if (data.response?.code === 403) {
-      showError(context, "Invalid token. Please check your access rights.");
-    }
+  if (!data.fatal || isKeyError(data)) return;
+  const code = data.response?.code;
+  if (isLivePlaylistGone(data)) {
+    showError(context, LIVE_INACTIVE_MESSAGE);
+  } else if (code === 401 || code === 403) {
+    showError(context, "Invalid token. Please check your access rights.");
   }
 }
 
@@ -621,19 +870,25 @@ function initializeHLS(
     }
 
     // Hide loading indicator when the fragment has been loaded (only when not auto-play; with auto-play we hide on ready state in VideoListeners)
-    const autoplayAttrs =
-      context.hasAttribute("auto-play") ||
-      context.hasAttribute("autoplay-shorts") ||
-      context.hasAttribute("loop-next");
-    context.hls.on(HlsApi().Events.FRAG_LOADED, () => {
-      if (!autoplayAttrs) hideLoaderWhenIdle(context);
-    });
+    // Bound once per hls instance: playlist switches reuse the instance, and
+    // re-adding these on every load stacked a copy per item, all running on
+    // every fragment of a long session.
+    const hlsAny = context.hls as any;
+    if (!hlsAny.__fpLoaderHooksBound) {
+      hlsAny.__fpLoaderHooksBound = true;
+      const hideIfNotAutoplay = () => {
+        const autoplayAttrs =
+          context.hasAttribute("auto-play") ||
+          context.hasAttribute("autoplay-shorts") ||
+          context.hasAttribute("loop-next");
+        if (!autoplayAttrs) hideLoaderWhenIdle(context);
+      };
+      context.hls.on(HlsApi().Events.FRAG_LOADED, hideIfNotAutoplay);
+      context.hls.on(HlsApi().Events.FRAG_BUFFERED, hideIfNotAutoplay);
+    }
 
+    // Tears down the previous call's handlers first, so these don't stack.
     setupErrorHandling(context, streamType);
-
-    context.hls.on(HlsApi().Events.FRAG_BUFFERED, () => {
-      if (!autoplayAttrs) hideLoaderWhenIdle(context);
-    });
   } else if (context.video.canPlayType("application/vnd.apple.mpegurl")) {
     // Safari or other native HLS-supporting browsers
     if (context.debugAttribute) {
@@ -660,10 +915,11 @@ function hlsListeners(context: any) {
   context.hls.on(HlsApi().Events.RECOVERED, () => {
     hideError(context);
   });
-
-  context.hls.on(HlsApi().Events.MANIFEST_PARSED, () => {
-    context.hls.attachMedia(context.video);
-  });
+  // Do not attachMedia again on MANIFEST_PARSED: initializeHLS already attached
+  // it before loadSource. A second attach makes hls.js detach first, which
+  // clears video.src and calls load(). That silently rejects a pending play()
+  // with AbortError (no `pause` event), so a play click made before the
+  // manifest arrived left the video paused behind a spinner.
 }
 
 function parseKeyAttributes(manifestText: string) {

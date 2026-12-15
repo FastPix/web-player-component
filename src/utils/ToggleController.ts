@@ -162,6 +162,7 @@ function togglePlaybackRateButtons(context: any) {
 
 function initializeControlsAfterPlayClick(context: any) {
   context.wrapper.classList.add("initialized");
+  ignoreStaleHover(context.playPauseButton);
   context.playPauseButton.classList.add("initialized");
   context.bottomRightDiv.classList.add("initialized");
   context.titleElement.classList.add("initialized");
@@ -205,6 +206,22 @@ function toggleRemotePlayback(context: any) {
   }
 }
 
+/**
+ * The first play click hides the centre play button and shows it again in the
+ * control bar. Chrome can keep matching :hover on it after that, so it stayed
+ * highlighted with the pointer elsewhere. Ignore hover until the pointer
+ * really moves over the button.
+ */
+function ignoreStaleHover(button: HTMLElement) {
+  if (button.classList.contains("initialized")) return;
+  button.classList.add("staleHover");
+  button.addEventListener(
+    "pointermove",
+    () => button.classList.remove("staleHover"),
+    { once: true }
+  );
+}
+
 function localPlayerLogic(
   context: any,
   playbackId: string | null,
@@ -233,7 +250,8 @@ function localPlayerLogic(
   context.video
     .play()
     .then(() => {
-      hideLoader(context);
+      // No hideLoader here: `playing` fires before this resolves and hides
+      // the loader once frames move (or the seek hold does, when active).
       context.initialPlayClick = true;
       showInitialControls(
         context,

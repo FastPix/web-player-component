@@ -1,6 +1,8 @@
 import { documentObject } from "./CustomElements";
 import { hideAllControls, showAllControls } from "./DomVisibilityManager";
 
+const LIVE_INACTIVE_MESSAGE = "Stream is inactive.";
+
 function showError(context: any, errorMessage: string): void {
   // Suppress error UI during controlled bootstrapping (e.g., playlist-driven first load)
   if (context.suppressErrorUntilReady === true) {
@@ -57,4 +59,4 @@ function hideError(context: any): void {
   }
 }
 
-export { hideError, showError };
+export { hideError, showError, LIVE_INACTIVE_MESSAGE };

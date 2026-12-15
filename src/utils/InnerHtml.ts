@@ -663,7 +663,8 @@ video::-webkit-media-text-track-display {
         rgba(0, 0, 0, 0) 100%
     );
     pointer-events: none; /* Allow clicks to pass through the gradient background */
-    border-radius: 0 0 10px 10px; /* Apply border-radius to match the video's border-radius */
+    /* Same corners as the video (square unless --player-border-radius is set). */
+    border-radius: 0 0 var(--player-border-radius) var(--player-border-radius);
 }
 
 #playPauseButtonId:hover {
@@ -980,6 +981,83 @@ bottom: 10px;
     background: transparent;
 }
 
+/* Playback speed menu and playlist panel: same glass panel as the others. */
+.parent.menuThemeGlass :is(.playbackRate-menu, .playlist-panel) {
+    background: var(--menu-glass-background, rgba(60, 60, 70, 0.32));
+    -webkit-backdrop-filter: blur(var(--menu-glass-blur, 24px)) saturate(160%);
+    backdrop-filter: blur(var(--menu-glass-blur, 24px)) saturate(160%);
+    color: var(--primary-color);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+    border-radius: 10px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+    padding: 4px 6px 6px;
+    font-size: 13px;
+}
+
+/* Speed: a vertical list like the other glass menus (classic is a row). */
+.parent.menuThemeGlass .playbackRate-menu {
+    flex-direction: column;
+    min-width: 150px;
+}
+
+.parent.menuThemeGlass .playbackRateButton {
+    position: relative;
+    display: block;
+    width: 100%;
+    text-align: left;
+    /* Inline padding is set per button; room for the check mark. */
+    padding: 4px 14px 4px 26px !important;
+    margin: 1px 0;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--primary-color);
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.parent.menuThemeGlass .playbackRateButton:hover {
+    background: rgba(255, 255, 255, 0.12);
+    border-radius: 6px;
+}
+
+.parent.menuThemeGlass .playbackRateButton.active {
+    background: color-mix(in srgb, var(--accent-color) 55%, transparent);
+    font-weight: 600;
+}
+
+.parent.menuThemeGlass .playbackRateButton.active::before {
+    display: block;
+    content: "";
+    position: absolute;
+    width: 3px;
+    height: 7px;
+    left: 10px;
+    top: calc(50% - 5px);
+    border: solid var(--primary-color);
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+}
+
+/* Playlist rows: light text, soft hover, accent-tinted current item. */
+.parent.menuThemeGlass .playlist-item {
+    color: var(--primary-color);
+    border-color: transparent;
+    margin-bottom: 4px;
+}
+
+.parent.menuThemeGlass .playlist-item:hover {
+    background: rgba(255, 255, 255, 0.12);
+    border-color: transparent;
+}
+
+.parent.menuThemeGlass .playlist-item.selected,
+.parent.menuThemeGlass .playlist-item.selected:hover {
+    background: color-mix(in srgb, var(--accent-color) 55%, transparent);
+    color: var(--primary-color);
+}
+
 /* Quality rows read left to right in the glass theme. */
 .parent.menuThemeGlass .resolution-menu .qualityName,
 .parent.menuThemeGlass .resolution-menu .qualityPlain .qualityName {
@@ -1055,6 +1133,11 @@ bottom: 10px;
 .pipButton:hover,
 .ccButton:hover {
     background-color: var(--accent-color);}
+
+/* A message is on screen: don't spin behind its text. */
+.parent:has(> .errorContainer) .spinner {
+    visibility: hidden;
+}
 
 .spinner {
     border: 4px solid rgba(0, 0, 0, 0.1);
@@ -1961,6 +2044,11 @@ display: none;
 .initialPlayBigButton:hover,
 .initialPlayBigButton.initialized:hover {
     background-color: var(--accent-color);
+}
+
+/* Just moved from the centre: not really hovered (see ignoreStaleHover). */
+.initialPlayBigButton.initialized.staleHover:hover {
+    background-color: var(--secondary-color);
 }
 
 .spinner {
