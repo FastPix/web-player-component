@@ -137,7 +137,10 @@ function showLoaderAfterDelay(context: any, delayMs = 1000) {
   if (context.__fpLoaderDelayTimer) return;
   context.__fpLoaderDelayTimer = setTimeout(() => {
     context.__fpLoaderDelayTimer = null;
-    showLoaderNow(context);
+    // The wait may have ended meanwhile (paused, playback resumed).
+    if (context.awaitingPlayback || context.resolutionSwitching) {
+      showLoaderNow(context);
+    }
   }, delayMs);
 }
 
@@ -152,6 +155,8 @@ function showLoader(context: any) {
 }
 
 function showLoaderNow(context: any) {
+  // A new wait supersedes any pending "hide once frames move".
+  cancelHideOnFrames(context);
   if (context.loader?.style.display === "block") return;
   context.loader.style.display = "block";
 
@@ -161,6 +166,7 @@ function showLoaderNow(context: any) {
 }
 
 function hideLoader(context: any) {
+  cancelHideOnFrames(context);
   clearTimeout(context.__fpLoaderDelayTimer);
   context.__fpLoaderDelayTimer = null;
   // During HLS audio-switch hold, keep spinner until SWITCHED / fallback schedules hide
@@ -175,6 +181,61 @@ function hideLoader(context: any) {
 function hideLoaderWhenIdle(context: any) {
   if (context.awaitingPlayback) return;
   hideLoader(context);
+}
+
+// `playing` and a resolved play() mean the browser expects to play, not that
+// the picture moves: after a seek or a live-edge jump the decoder still needs
+// a moment, and hiding the loader then leaves a frozen frame that looks
+// stuck. Keep the loader (and awaitingPlayback) until a new frame is
+// presented (requestVideoFrameCallback) or currentTime advances, whichever
+// comes first. FRAME_WAIT_MAX_MS caps it so the loader can never stick
+// (audio-only sources, a hidden tab with no frame callbacks).
+const FRAME_WAIT_MAX_MS = 1500;
+
+function cancelHideOnFrames(context: any) {
+  const cancel = context.__fpFrameWaitCancel;
+  context.__fpFrameWaitCancel = null;
+  if (typeof cancel === "function") cancel();
+}
+
+function hideLoaderWhenFramesMove(context: any) {
+  cancelHideOnFrames(context);
+  // Playback is resuming: a delayed show (short-stall grace) must not fire
+  // after the picture is already moving.
+  clearTimeout(context.__fpLoaderDelayTimer);
+  context.__fpLoaderDelayTimer = null;
+  const video: any = context.video;
+  if (!video) return;
+
+  let finished = false;
+  const startTime = video.currentTime;
+  let rvfcHandle: number | null = null;
+
+  const cleanup = () => {
+    finished = true;
+    video.removeEventListener("timeupdate", onTimeUpdate);
+    clearTimeout(maxTimer);
+    if (rvfcHandle !== null && video.cancelVideoFrameCallback) {
+      video.cancelVideoFrameCallback(rvfcHandle);
+    }
+  };
+  const done = () => {
+    if (finished) return;
+    cleanup();
+    context.__fpFrameWaitCancel = null;
+    context.awaitingPlayback = false;
+    hideLoader(context);
+  };
+  const onTimeUpdate = () => {
+    if (video.currentTime !== startTime) done();
+  };
+
+  video.addEventListener("timeupdate", onTimeUpdate);
+  const maxTimer = setTimeout(done, FRAME_WAIT_MAX_MS);
+  if (typeof video.requestVideoFrameCallback === "function") {
+    rvfcHandle = video.requestVideoFrameCallback(() => done());
+  }
+  context.__fpFrameWaitCancel = cleanup;
 }
 
 function handleTitleContainer(context: any) {
@@ -220,6 +281,8 @@ export {
   showLoaderAfterDelay,
   hideLoader,
   hideLoaderWhenIdle,
+  hideLoaderWhenFramesMove,
+  cancelHideOnFrames,
   showbackDropColor,
   hidebackDropColor,
   handleTitleContainer,

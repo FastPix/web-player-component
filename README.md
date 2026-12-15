@@ -1116,7 +1116,7 @@ For Example:
 
 ## Menu theme:
 
-The `menu-theme` attribute sets the style of the quality, audio and subtitle menus.
+The `menu-theme` attribute sets the style of the quality, audio, subtitle and playback speed menus, and the playlist panel.
 
 | Value | Look |
 |---|---|
@@ -1171,7 +1171,7 @@ The options mentioned below help customize the visibility of different UI contro
 
 - `--playback-rate-button` : Hides or shows the playback rate button for adjusting video speed.
 
-- `--menu-glass-background` : Background of the quality, audio and subtitle menus when `menu-theme="glass"` (default `rgba(60, 60, 70, 0.32)`).
+- `--menu-glass-background` : Background of the settings menus and playlist panel when `menu-theme="glass"` (default `rgba(60, 60, 70, 0.32)`).
 
 - `--menu-glass-blur` : Blur behind those menus when `menu-theme="glass"` (default `24px`).
 

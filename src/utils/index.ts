@@ -1,10 +1,12 @@
+import { createMenuHeader } from "./MenuTheme";
+import { PlaylistIcon } from "../icons/PlaylistIcon/index";
 import {
   isChromecastConnected,
   lastPlaybackTimeCasting,
   seekInChromecast,
 } from "./CastHandler";
 import { updateControlsVisibility } from "./DomVisibilityManager";
-import { showError } from "./ErrorElement";
+import { showError, LIVE_INACTIVE_MESSAGE } from "./ErrorElement";
 import { initializeHLS } from "./HlsManager";
 import { setupLazyLoading } from "./LazyLoadingHandler";
 
@@ -186,13 +188,19 @@ const handleStreamError = (
         context,
         "Error loading the video. Incorrect playback ID or token."
       ),
-    400: () =>
+    400: () => {
+      // "The stream is currently inactive": a valid live stream, not on air.
+      if (errorMessage?.includes("inactive")) {
+        showError(context, LIVE_INACTIVE_MESSAGE);
+        return;
+      }
       showError(
         context,
         errorMessage?.includes("ready")
           ? "The media is currently unavailable. Please wait until it's ready and then refresh the page."
           : "Invalid Playback URL. The provided playback URL is invalid or incorrectly formatted."
-      ),
+      );
+    },
   };
 
   // Assign a common handler for 403 and 404
@@ -376,6 +384,14 @@ function renderPlaylistPanel(context: any) {
   if (!Array.isArray(context.playlist)) return;
 
   context.playlistPanel.innerHTML = ""; // Clear before render
+  // Header shows only in the glass theme (hidden by CSS in classic).
+  context.playlistPanel.appendChild(
+    createMenuHeader("Playlist", PlaylistIcon, () => {
+      context.playlistPanel.classList.remove("open");
+      context.playlistPanel.classList.add("closing");
+      setTimeout(() => context.playlistPanel?.classList.remove("closing"), 200);
+    })
+  );
 
   context.playlist.forEach((ep: any, idx: number) => {
     const item = document.createElement("div");
