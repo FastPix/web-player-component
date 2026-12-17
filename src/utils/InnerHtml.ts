@@ -364,7 +364,9 @@ video::-webkit-media-text-track-display {
 }
 
 .castButton {
-    display: var(--cast-button-display, flex);
+    /* --cast-button is the public override; --cast-button-display is set by
+       the player from Chromecast availability. */
+    display: var(--cast-button, var(--cast-button-display, flex));
 }
     
 .playlistButtonVisible {

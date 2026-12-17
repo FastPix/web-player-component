@@ -6,6 +6,10 @@ All notable changes to this project will be documented in this file.
 
 ### No loading spinner when seeking within buffered video
 
+**New**
+
+- **`--cast-button` CSS variable** – set `--cast-button: none` to hide the Chromecast button.
+
 **Fixed**
 
 - **Spinner on buffered seeks** – seeking to a part of the video that had already downloaded briefly showed the loading spinner. Buffered seeks now play straight away without it, on any network, including right before the end of the buffered part. Seeking to a part that hasn't downloaded yet shows it only if loading takes longer than 0.6 seconds, so it no longer flashes on fast connections.
