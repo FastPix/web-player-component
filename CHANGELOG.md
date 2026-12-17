@@ -2,13 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
-## [1.0.28]
+## [1.0.29]
 
-### No loading spinner when seeking within buffered video
+### Hide the Chromecast button with CSS
 
 **New**
 
-- **`--cast-button` CSS variable** – set `--cast-button: none` to hide the Chromecast button.
+- **`--cast-button` CSS variable** – set `--cast-button: none` on `fastpix-player` to hide the Chromecast button. Leave it unset to keep showing the button only when a Chromecast is available.
+
+## [1.0.28]
+
+### No loading spinner when seeking within buffered video
 
 **Fixed**
 
