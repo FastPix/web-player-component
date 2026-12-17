@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.0.30]
+
+### More reliable seek bar previews
+
+**Fixed**
+
+- **Preview images missing in Safari** – the seek bar could show only the time instead of a preview image when the browser blocked the player's check on the image, even though the image itself was available. The player now tries the image before falling back to the time.
+- **Previews disappearing after a seek** – clicking the seek bar could replace working preview images with just the time. Previews that have already loaded now stay, and are no longer requested again after each seek.
+
 ## [1.0.29]
 
 ### Hide the Chromecast button with CSS
