@@ -132,13 +132,24 @@ function hidebackDropColor(context: any) {
 
 // Show the loader only if the wait outlasts delayMs, so a quick operation
 // (e.g. a quality switch that is ready almost at once) doesn't flash it.
-// hideLoader cancels a pending show; a second call doesn't restart the wait.
+// hideLoader cancels a pending show; a second call doesn't restart the wait,
+// but can shorten it.
 function showLoaderAfterDelay(context: any, delayMs = 1000) {
-  if (context.__fpLoaderDelayTimer) return;
+  const dueAt = performance.now() + delayMs;
+  if (context.__fpLoaderDelayTimer) {
+    if (context.__fpLoaderDueAt <= dueAt) return;
+    clearTimeout(context.__fpLoaderDelayTimer);
+  }
+  context.__fpLoaderDueAt = dueAt;
   context.__fpLoaderDelayTimer = setTimeout(() => {
     context.__fpLoaderDelayTimer = null;
-    // The wait may have ended meanwhile (paused, playback resumed).
-    if (context.awaitingPlayback || context.resolutionSwitching) {
+    // The wait may have ended meanwhile (paused, playback resumed). A paused
+    // video isn't awaiting playback, but its seek may still be loading.
+    if (
+      context.awaitingPlayback ||
+      context.resolutionSwitching ||
+      context.video?.seeking
+    ) {
       showLoaderNow(context);
     }
   }, delayMs);
@@ -152,6 +163,21 @@ function showLoader(context: any) {
     return;
   }
   showLoaderNow(context);
+}
+
+/** Seeks that load faster than this never show the loader. */
+const SEEK_LOADER_GRACE_MS = 600;
+
+// For a seek to media that still has to download. On a fast connection that
+// takes a few hundred ms (e.g. 10 s back after a far jump), and showing the
+// loader at once made it flash.
+function showLoaderForSeek(context: any) {
+  // A new wait supersedes any pending "hide once frames move".
+  cancelHideOnFrames(context);
+  showLoaderAfterDelay(
+    context,
+    context.resolutionSwitching ? undefined : SEEK_LOADER_GRACE_MS
+  );
 }
 
 function showLoaderNow(context: any) {
@@ -279,6 +305,7 @@ export {
   showInitControls,
   showLoader,
   showLoaderAfterDelay,
+  showLoaderForSeek,
   hideLoader,
   hideLoaderWhenIdle,
   hideLoaderWhenFramesMove,

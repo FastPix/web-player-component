@@ -15,12 +15,18 @@ import {
   hideLoaderWhenIdle,
   hideLoaderWhenFramesMove,
   showLoaderAfterDelay,
+  showLoaderForSeek,
   hideMenus,
   showLoader,
 } from "./DomVisibilityManager";
 
 /** Grace before showing the loader for a stall in the middle of playback. */
 const STALL_LOADER_GRACE_MS = 400;
+/**
+ * A seek into buffered media must not show the loader: only the decoder is
+ * working. This is just a safety net so a stuck decoder isn't a silent freeze.
+ */
+const BUFFERED_SEEK_LOADER_MS = 3000;
 import {
   adjustCurrentTimeBy,
   isChromeBrowser,
@@ -50,8 +56,11 @@ import {
 import { hideError } from "./ErrorElement";
 import { cleanupOverlayAndControls } from "./ShoppableVideo";
 import {
+  bufferedEndAt,
+  hasMediaAt,
   installSeekHold,
   isSeekHoldActive,
+  isTimeBuffered,
   setEffectivePlaybackRate,
 } from "./SeekHold";
 
@@ -317,9 +326,15 @@ const videoListeners = (context: any) => {
       context.awaitingPlayback = true;
       // Mid-playback stalls are often a few hundred ms (live, low latency):
       // flashing the spinner for those reads as a glitch. Give them a short
-      // grace; the start of playback and seeks still show it at once.
+      // grace, and seeks their own; only the start of playback shows it at once.
       const v = context.video;
-      if (v.played.length > 0 && !v.seeking) {
+      // A seek into buffered media fires `waiting` too, while the decoder
+      // catches up.
+      if (v.seeking && hasMediaAt(v, v.currentTime)) {
+        showLoaderAfterDelay(context, BUFFERED_SEEK_LOADER_MS);
+      } else if (v.seeking && v.played.length > 0) {
+        showLoaderForSeek(context);
+      } else if (v.played.length > 0) {
         showLoaderAfterDelay(context, STALL_LOADER_GRACE_MS);
       } else {
         showLoader(context);
@@ -512,8 +527,7 @@ const videoListeners = (context: any) => {
       if (!duration || !Number.isFinite(duration)) return;
 
       const currentTime = getCurrentTime(context);
-      const bufferEnd =
-        vid.buffered.length > 0 ? vid.buffered.end(vid.buffered.length - 1) : 0;
+      const bufferEnd = bufferedEndAt(vid, currentTime);
       const seekedPct = Math.min((currentTime / duration) * 100, 100);
       const bufferedPct = Math.min((bufferEnd / duration) * 100, 100);
       const trackUnfilled = getTrackUnfilledColor();
@@ -584,6 +598,9 @@ const videoListeners = (context: any) => {
         updateNextEpisodeVisibility(context, currentTime);
 
         updateTimeDisplay(context);
+        // While casting, the local video is paused, so the rAF loop that
+        // paints the bar is stopped; follow the TV's position from here.
+        if (isChromecastConnected()) paintProgressBar();
         activeChapter(context);
       });
     });
@@ -699,17 +716,6 @@ const videoListeners = (context: any) => {
       }
     }
 
-    // True when `time` sits inside any buffered range. Checking only the end
-    // of the last range treats gaps (an evicted region behind the playhead,
-    // or a hole before a forward range) as buffered.
-    function isTimeBuffered(context: any, time: number): boolean {
-      const ranges = context.video.buffered;
-      for (let i = 0; i < ranges.length; i++) {
-        if (time >= ranges.start(i) && time < ranges.end(i) - 0.1) return true;
-      }
-      return false;
-    }
-
     // hls.js handles seeks on its own: it keeps what is already buffered and
     // fetches from the new position. Do not flush and do not call play(): a
     // flush from the seek target to Infinity throws away the frames about to
@@ -721,13 +727,13 @@ const videoListeners = (context: any) => {
         console.error("Seek time is not finite, skipping currentTime update.");
         return;
       }
-      if (isTimeBuffered(context, seekTime)) {
+      if (isTimeBuffered(context.video, seekTime)) {
         hideLoader(context);
       } else {
         // Keep the loader up until `playing`, not until the first fragment
         // lands (one fragment is rarely enough to resume).
         context.awaitingPlayback = !context.video.paused;
-        showLoader(context);
+        showLoaderForSeek(context);
       }
       context.video.currentTime = seekTime;
     }
@@ -741,10 +747,7 @@ const videoListeners = (context: any) => {
 
       const seekedPercentage = context.progressBar.value;
       const seekTime = (seekedPercentage / 100) * duration;
-      const bufferEnd =
-        context.video.buffered.length > 0
-          ? context.video.buffered.end(context.video.buffered.length - 1)
-          : 0;
+      const bufferEnd = bufferedEndAt(context.video, seekTime);
       const bufferedPercentage = (bufferEnd / duration) * 100;
 
       // Update progress bar background

@@ -9,7 +9,7 @@ import {
   hideMenus,
   showLoader,
 } from "./DomVisibilityManager";
-import { formatVideoDuration, isIOS } from "./index";
+import { isIOS } from "./index";
 import { getRemotePlaybackInstance } from "./ToggleController";
 
 const CAST_LOG_PREFIX = "[Cast]";
@@ -222,7 +222,6 @@ function freezeVideoWhileUpdatingProgress(
       if (media) {
         const castTime = media.getEstimatedTime();
         playerContext.progressBar.value = (castTime / video.duration) * 100;
-        playerContext.textContent = formatVideoDuration(castTime);
       }
     }
   }
