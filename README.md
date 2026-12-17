@@ -1183,6 +1183,8 @@ The options mentioned below help customize the visibility of different UI contro
 
 - `--pip-button` : Controls the visibility of the Picture-in-Picture button.
 
+- `--cast-button` : Set to `none` to hide the Chromecast button. Leave it unset to show the button only when a Chromecast is available.
+
 - `--full-screen-button` : Toggles the visibility of the fullscreen button.
 
 - `--volume-control-mobile` : Controls the visibility of the volume control on mobile devices.
