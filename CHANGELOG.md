@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.0.28]
+
+### No loading spinner when seeking within buffered video
+
+**Fixed**
+
+- **Spinner on buffered seeks** – seeking to a part of the video that had already downloaded briefly showed the loading spinner. Buffered seeks now play straight away without it, on any network, including right before the end of the buffered part. Seeking to a part that hasn't downloaded yet shows it only if loading takes longer than 0.6 seconds, so it no longer flashes on fast connections.
+- **Long freeze after a seek** – a seek that landed exactly on the start of a video segment could leave the video frozen behind the loading spinner for up to 10 seconds, even though it had already downloaded.
+- **Buffered part of the progress bar** – after jumping around a video, the progress bar could show parts as buffered that hadn't downloaded. It now shows only what is buffered without a break from the current position, so the buffered area may look shorter than before.
+- **Custom content removed when casting** – starting a Chromecast session deleted anything placed inside `<fastpix-player>`, such as custom buttons, overlays or a playlist panel. It now stays in place.
+- **Progress bar while casting** – the coloured part of the progress bar stayed still during a Chromecast session. It now follows the TV.
+
 ## [1.0.27]
 
 ### Steadier live streams, more accurate loading spinner and glass theme for every menu

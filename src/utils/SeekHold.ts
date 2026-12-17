@@ -1,4 +1,7 @@
-import { hideLoaderWhenFramesMove, showLoader } from "./DomVisibilityManager";
+import {
+  hideLoaderWhenFramesMove,
+  showLoaderForSeek,
+} from "./DomVisibilityManager";
 import { isChromecastConnected } from "./CastHandler";
 
 // Seek hold: when a playing video seeks somewhere that isn't buffered, freeze
@@ -27,6 +30,14 @@ import { isChromecastConnected } from "./CastHandler";
 
 /** Seconds of audio+video needed past the target before resuming. */
 const READY_AHEAD_S = 0.5;
+/** A seek target with more than this buffered plays at once, without a hold. */
+const MIN_PLAYABLE_S = 0.1;
+/**
+ * Segments often start a few ms after their nominal time. A seek that lands in
+ * that sliver still plays, so it counts as buffered; otherwise the hold would
+ * freeze fully downloaded video until MAX_HOLD_MS.
+ */
+const START_TOLERANCE_S = 0.1;
 /** How often to re-check readiness while held. */
 const POLL_MS = 100;
 /** Stop holding after this long and let the browser stall/resume normally. */
@@ -51,12 +62,31 @@ interface SeekHoldState {
 
 function bufferedAhead(video: HTMLVideoElement, time: number): number {
   const ranges = video.buffered;
+  let ahead = 0;
   for (let i = 0; i < ranges.length; i++) {
-    if (time >= ranges.start(i) && time < ranges.end(i)) {
-      return ranges.end(i) - time;
+    if (time >= ranges.start(i) - START_TOLERANCE_S && time < ranges.end(i)) {
+      ahead = Math.max(ahead, ranges.end(i) - time);
     }
   }
-  return 0;
+  return ahead;
+}
+
+/**
+ * End of the buffered range `time` sits in, or `time` itself when it isn't
+ * buffered. After seeking around there can be several ranges with gaps; the
+ * end of the last one would show those gaps as buffered.
+ */
+function bufferedEndAt(video: HTMLVideoElement, time: number): number {
+  return time + bufferedAhead(video, time);
+}
+
+/**
+ * True when `time` sits inside any buffered range, with at least a moment of
+ * media to play. Checking only the end of the last range would treat gaps as
+ * buffered.
+ */
+function isTimeBuffered(video: HTMLVideoElement, time: number): boolean {
+  return bufferedAhead(video, time) > MIN_PLAYABLE_S;
 }
 
 function requiredAhead(video: HTMLVideoElement, time: number): number {
@@ -220,7 +250,8 @@ function installSeekHold(context: any): void {
     const held = isSeekHoldActive(context);
     // From here on it is an ordinary seek hold.
     if (held) context.__fpSeekHold.stall = false;
-    if (hasMediaAt(video, video.currentTime)) {
+    const { currentTime } = video;
+    if (isTimeBuffered(video, currentTime) || hasMediaAt(video, currentTime)) {
       // Target already buffered (or a new seek during a hold landed in
       // buffered media): no wait needed.
       if (held) releaseSeekHold(context);
@@ -228,7 +259,7 @@ function installSeekHold(context: any): void {
     }
 
     context.awaitingPlayback = true;
-    showLoader(context);
+    showLoaderForSeek(context);
     if (!held) beginSeekHold(context);
   });
 
@@ -250,8 +281,11 @@ function installSeekHold(context: any): void {
 }
 
 export {
+  bufferedEndAt,
+  hasMediaAt,
   installSeekHold,
   isSeekHoldActive,
+  isTimeBuffered,
   getEffectivePlaybackRate,
   setEffectivePlaybackRate,
   shouldForwardRateChange,
