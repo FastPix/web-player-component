@@ -518,8 +518,9 @@ const SPRITESHEET_RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 15000];
 
 // Sheets already proven loadable. thumbnailSeeking() re-runs on every `canplay`,
 // and without this the preview would drop back to timestamp-only on each run
-// until the image resolved again — a visible flicker mid-hover.
-const readySpritesheets = new Set<string>();
+// until the image resolved again — a visible flicker mid-hover. The size is kept
+// because a ready sheet isn't loaded again, and some JSON has no sheet size.
+const readySpritesheets = new Map<string, { width: number; height: number }>();
 
 function isCurrentPreview(context: any, generation: number): boolean {
   return context.thumbnailPreviewGeneration === generation;
@@ -545,8 +546,9 @@ function useFramePreview(
 ): void {
   const preview = context.thumbnailPreview;
   if (!preview) return;
-  readySpritesheets.add(url);
-  context.spritesheetImage = image;
+  const size = { width: image.width, height: image.height };
+  readySpritesheets.set(url, size);
+  context.spritesheetImage = size;
   context.thumbnail.classList.remove("noThumbnail");
   preview.url = url;
   context.thumbnail.style.width = `${preview.dimensions.width}px`;
@@ -561,14 +563,19 @@ async function loadSpritesheetImage(
 ): Promise<void> {
   if (!isCurrentPreview(context, generation)) return;
 
-  let status: number;
+  // The fetch only reads the status (202 = still generating). It can be blocked
+  // by CORS while the image itself is fine: Safari may answer it from a cached
+  // <img>/CSS response that has no Access-Control-Allow-Origin. So a rejected
+  // fetch is not a verdict; let the <img> below decide.
+  let status = 200;
   try {
     const response = await fetch(url);
     status = response.status;
   } catch (error) {
-    console.debug("[thumbnailSeeking] Spritesheet request failed:", error);
-    if (isCurrentPreview(context, generation)) useTimestampOnlyPreview(context);
-    return;
+    console.debug(
+      "[thumbnailSeeking] Spritesheet status check failed, trying the image:",
+      error
+    );
   }
 
   if (!isCurrentPreview(context, generation)) return;
@@ -666,6 +673,7 @@ async function thumbnailSeeking(
   // while an advanced sheet is still generating (202) it drew an empty frame
   // that then collapsed to a timestamp — the preview "appearing and going".
   if (context.thumbnailPreview.url) {
+    context.spritesheetImage = readySpritesheets.get(thumbnailUrl!);
     context.thumbnail.classList.remove("noThumbnail");
     context.thumbnail.style.width = `${dimensions.width}px`;
     context.thumbnail.style.height = `${dimensions.height}px`;
@@ -677,7 +685,10 @@ async function thumbnailSeeking(
   // waiting for the (potentially multi-MB) spritesheet image to download.
   attachProgressBarListeners(context, createThumbnailHandler(context));
 
-  if (thumbnailUrl) {
+  // A sheet that already loaded needs no second request. Seeking fires
+  // `canplay`, so re-checking here could replace a working preview with the
+  // timestamp-only pill right after a click on the seekbar.
+  if (thumbnailUrl && !context.thumbnailPreview.url) {
     loadSpritesheetImage(context, thumbnailUrl, generation);
   }
 }
