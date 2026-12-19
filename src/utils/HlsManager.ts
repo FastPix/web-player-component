@@ -78,10 +78,33 @@ const WIDEVINE_VIDEO_ROBUSTNESS_LEVELS = [
   "SW_SECURE_CRYPTO",
 ];
 
+const WIDEVINE_ROBUSTNESS_VALUES = new Set(WIDEVINE_VIDEO_ROBUSTNESS_LEVELS);
+
+/**
+ * hls.js applies `drmSystemOptions` robustness to every key system. Widevine
+ * values ("SW_SECURE_CRYPTO"…) are invalid for PlayReady, whose CDM would then
+ * refuse access, so clear them and let PlayReady use its default level.
+ */
+function withoutWidevineRobustness(
+  configs: MediaKeySystemConfiguration[]
+): MediaKeySystemConfiguration[] {
+  const clear = (caps?: MediaKeySystemMediaCapability[]) =>
+    caps?.map((cap) =>
+      cap.robustness && WIDEVINE_ROBUSTNESS_VALUES.has(cap.robustness)
+        ? { ...cap, robustness: "" }
+        : cap
+    );
+  return configs.map((config) => ({
+    ...config,
+    videoCapabilities: clear(config.videoCapabilities),
+    audioCapabilities: clear(config.audioCapabilities),
+  }));
+}
+
 /**
  * hls.js `requestMediaKeySystemAccessFunc`: asks Widevine for the strongest
- * video robustness the device supports. Other key systems (FairPlay) are passed
- * through untouched, since Widevine robustness strings are invalid for them.
+ * video robustness the device supports. PlayReady gets the Widevine values
+ * removed; other key systems (FairPlay) are passed through untouched.
  */
 async function requestMediaKeySystemAccessWithBestRobustness(
   keySystem: string,
@@ -90,6 +113,12 @@ async function requestMediaKeySystemAccessWithBestRobustness(
   if (!navigator.requestMediaKeySystemAccess) {
     throw new Error(
       `navigator.requestMediaKeySystemAccess is not available (protocol ${location.protocol})`
+    );
+  }
+  if (keySystem === "com.microsoft.playready") {
+    return navigator.requestMediaKeySystemAccess(
+      keySystem,
+      withoutWidevineRobustness(configs)
     );
   }
   if (keySystem !== "com.widevine.alpha") {
@@ -145,6 +174,11 @@ const configHls: Partial<HlsConfig> = {
       licenseUrl: "",
     },
     "com.apple.fps": {
+      licenseUrl: "",
+    },
+    // hls.js tries FairPlay, then Widevine, then PlayReady, so browsers with
+    // Widevine (Chrome, Edge…) keep it; PlayReady-only devices use this.
+    "com.microsoft.playready": {
       licenseUrl: "",
     },
   },
