@@ -183,7 +183,15 @@ These attributes enable the creation of brand-aligned themes for a cohesive user
 
 - ## DRM Support:
 
-  FastPixPlayer supports DRM-encrypted playback using Widevine and FairPlay.  
+  FastPixPlayer supports DRM-encrypted playback using Widevine, FairPlay and PlayReady. The player picks the system the browser or device supports:
+
+  | DRM system | Used on |
+  |---|---|
+  | Widevine | Chrome, Edge, Firefox, Brave, Opera and Android |
+  | FairPlay | Safari on macOS and iOS |
+  | PlayReady | Devices without Widevine, such as Xbox and some smart TVs |
+
+  Browsers that have both Widevine and PlayReady, such as Edge, use Widevine.
   To enable DRM, just follow the guide below and include both `token` (playback token) and `drm-token` (DRM license JWT) as attributes on the `<fastpix-player>` element.  
 
   [Secure Playback with DRM – FastPix Documentation](https://fastpix.com/docs/video-security/set-up-drm-encryption#/)
@@ -255,7 +263,7 @@ These attributes enable the creation of brand-aligned themes for a cohesive user
 
 - ## DRM-Protected Playback in FastPixPlayer
 
-  - FastPixPlayer supports seamless playback of DRM-encrypted content using Widevine and FairPlay.  
+  - FastPixPlayer supports seamless playback of DRM-encrypted content using Widevine, FairPlay and PlayReady.  
 
     To enable DRM playback, simply follow the setup instructions in our official documentation:
 

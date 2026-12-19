@@ -828,6 +828,9 @@ function DrmSetup(context: any) {
     `https://api.fastpix.com/v1/on-demand/drm/license/fairplay/${context.playbackId}?token=${context.drmToken}`;
   context.config.drmSystems["com.apple.fps"].serverCertificateUrl =
     `https://api.fastpix.com/v1/on-demand/drm/cert/fairplay/${context.playbackId}?token=${context.drmToken}`;
+  context.config.drmSystems["com.microsoft.playready"] ??= { licenseUrl: "" };
+  context.config.drmSystems["com.microsoft.playready"].licenseUrl =
+    `https://api.fastpix.com/v1/on-demand/drm/license/playready/${context.playbackId}?token=${context.drmToken}`;
 
   // hls.js applies `drmSystemOptions` robustness to every key system; it has no
   // per-key-system override. `SW_SECURE_CRYPTO` is a Widevine-only value, and
