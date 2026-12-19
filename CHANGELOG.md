@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.0.31]
+
+### PlayReady DRM support
+
+**New**
+
+- **PlayReady** – DRM-protected videos can now play with PlayReady, on devices that don't have Widevine, such as Xbox and some smart TVs. The player gets the PlayReady licence from FastPix with the same `drm-token`, so no new attributes are needed.
+- Browsers that support both Widevine and PlayReady, such as Edge, keep using Widevine. Safari keeps using FairPlay.
+
 ## [1.0.30]
 
 ### More reliable seek bar previews
