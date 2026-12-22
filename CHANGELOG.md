@@ -2,6 +2,27 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.0.32]
+
+### Choose PlayReady hardware DRM on Edge
+
+**New**
+
+- **`prefer-playready` attribute** – add it to `fastpix-player` to play DRM-protected videos with PlayReady instead of Widevine on devices that have PlayReady hardware DRM, such as Edge on Windows with supported graphics. Hardware DRM blocks screen recording, which Widevine in desktop browsers on Windows can't do. Devices without PlayReady hardware DRM, and browsers without PlayReady such as Chrome and Firefox, keep using Widevine.
+- Without the attribute nothing changes: Widevine is used first, and PlayReady only on devices that don't have Widevine.
+
+**Improved**
+
+- **Faster start** – the player downloaded the video's main playlist twice before playback could begin. It now downloads it once, which removes one request from every start.
+
+**Fixed**
+
+- **Player changing size while loading** – the player showed as a short black strip before the video's details arrived, and could disappear for a second or two when the thumbnail arrived after the video, which looked like the player loading twice. This was most visible on DRM-protected videos, where the licence request and the signed thumbnail are slower. The player now keeps a 16:9 shape until the video's own size is known, and then keeps that size.
+- **Black flash after the first frame** – on private and DRM-protected videos the thumbnail can arrive after the video's first frame is already showing. The player then switched to the thumbnail, which the browser had to download again, leaving the player black for a second or two. The player now keeps the first frame in that case.
+- **Browser tab stuck on "loading"** – a slow thumbnail kept the browser's loading indicator (the X in place of the refresh button) going for several seconds after the player was ready. The thumbnail is now checked in the background and no longer delays the page.
+- **Subtitle text shown as plain text** – markup in a subtitle cue, other than standard WebVTT styling such as bold and italics, is now displayed as text instead of being added to the page.
+- **Shoppable video product details** – product names and image URLs are now escaped before they are displayed, and product and cart links open only `http` and `https` addresses.
+
 ## [1.0.31]
 
 ### PlayReady DRM support

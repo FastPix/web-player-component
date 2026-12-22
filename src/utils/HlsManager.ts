@@ -101,28 +101,312 @@ function withoutWidevineRobustness(
   }));
 }
 
+const PLAYREADY = "com.microsoft.playready";
+// Edge exposes PlayReady security levels through this key system:
+// "3000" = SL3000, hardware (decoded frames are protected, so screen
+// recorders capture black), "2000" = SL2000, software.
+const PLAYREADY_RECOMMENDATION = "com.microsoft.playready.recommendation";
+const PLAYREADY_HARDWARE_ROBUSTNESS = "3000";
+
+/** Per hls.js instance: which key formats the stream's playlists carry. */
+interface DrmStreamState {
+  keyFormats: Set<string>;
+  // From the key METHOD: SAMPLE-AES is cbcs, SAMPLE-AES-CTR is cenc.
+  encryptionScheme?: "cbcs" | "cenc";
+  hls?: any;
+  // The player element: read for the `prefer-playready` attribute.
+  context?: any;
+  // Verbose "[FastPix DRM]" logs: page URL contains `fp-drm-debug`, or the
+  // player has the `drm-debug` attribute.
+  debug?: boolean;
+  urlsLogged?: boolean;
+  // The device answered yes to PlayReady level 3000 (hardware DRM).
+  playReadyHardware?: boolean;
+  // What was picked, e.g. "PlayReady 3000", for the "playing" log.
+  chosen?: string;
+}
+
+// Indirect console ref so the build's `drop: ["console"]` keeps these logs.
+// Only reached in DRM debug mode (`drm-debug` attribute or `fp-drm-debug` in
+// the page URL): a normal page gets no console output from the player.
+function drmLog(...args: unknown[]): void {
+  globalThis.console?.log("[FastPix DRM]", ...args);
+}
+function drmDebug(state: DrmStreamState | undefined, ...args: unknown[]) {
+  if (state?.debug) drmLog(...args);
+}
+function errorText(error: unknown): string {
+  const e = error as any;
+  return e ? `${e.name ?? "Error"}: ${e.message ?? e}` : "unknown error";
+}
+
+const KEY_FORMAT_NAMES: Record<string, string> = {
+  "urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed": "Widevine",
+  "com.microsoft.playready": "PlayReady",
+  "com.apple.streamingkeydelivery": "FairPlay",
+  "org.w3.clearkey": "ClearKey",
+};
+
+/** requestMediaKeySystemAccess that reports each attempt in debug mode. */
+async function tryKeySystemAccess(
+  state: DrmStreamState | undefined,
+  keySystem: string,
+  configs: MediaKeySystemConfiguration[]
+): Promise<MediaKeySystemAccess> {
+  const cap = configs[0]?.videoCapabilities?.[0] as any;
+  const label = `${keySystem} robustness="${cap?.robustness ?? ""}"${
+    cap?.encryptionScheme ? ` scheme=${cap.encryptionScheme}` : ""
+  }`;
+  try {
+    const access = await navigator.requestMediaKeySystemAccess(
+      keySystem,
+      configs
+    );
+    drmDebug(state, `✅ supported: ${label}`);
+    if (state?.debug) {
+      try {
+        const granted = access.getConfiguration();
+        const caps = (list?: readonly MediaKeySystemMediaCapability[]) =>
+          (list ?? [])
+            .map(
+              (c: any) =>
+                `${c.contentType} robustness="${c.robustness ?? ""}"${
+                  c.encryptionScheme ? ` scheme=${c.encryptionScheme}` : ""
+                }`
+            )
+            .join(" | ") || "none";
+        drmLog(
+          `   granted video: ${caps(granted.videoCapabilities)}\n   granted audio: ${caps(
+            granted.audioCapabilities
+          )}\n   sessionTypes=${granted.sessionTypes} persistentState=${granted.persistentState} distinctiveIdentifier=${granted.distinctiveIdentifier}`
+        );
+      } catch {
+        // getConfiguration unsupported
+      }
+    }
+    return access;
+  } catch (error) {
+    drmDebug(state, `❌ not supported: ${label} (${errorText(error)})`);
+    throw error;
+  }
+}
+
+function withPlayReadyRobustness(
+  configs: MediaKeySystemConfiguration[],
+  videoRobustness: string,
+  encryptionScheme?: string
+): MediaKeySystemConfiguration[] {
+  // Naming the scheme makes the browser check it too: some hardware PlayReady
+  // devices support cenc but not cbcs, and must then fall back.
+  const scheme = encryptionScheme ? { encryptionScheme } : {};
+  return withoutWidevineRobustness(configs).map((config) => ({
+    ...config,
+    videoCapabilities: (config.videoCapabilities ?? []).map((cap) => ({
+      ...cap,
+      ...scheme,
+      robustness: videoRobustness,
+    })),
+    audioCapabilities: config.audioCapabilities?.map((cap) => ({
+      ...cap,
+      ...scheme,
+    })),
+  }));
+}
+
 /**
- * hls.js `requestMediaKeySystemAccessFunc`: asks Widevine for the strongest
- * video robustness the device supports. PlayReady gets the Widevine values
- * removed; other key systems (FairPlay) are passed through untouched.
+ * Ask for PlayReady at one security level. With the stream's encryption scheme
+ * first (most precise); then without it, because Edge can refuse the
+ * `encryptionScheme` hint for a level it plays fine: Edge on Windows refused
+ * "3000 + cbcs" yet played a cbcs stream at 3000 (screen recording black).
+ */
+async function requestPlayReadyLevel(
+  state: DrmStreamState | undefined,
+  configs: MediaKeySystemConfiguration[],
+  robustness: string
+): Promise<MediaKeySystemAccess> {
+  const scheme = state?.encryptionScheme;
+  if (scheme) {
+    try {
+      return await tryKeySystemAccess(
+        state,
+        PLAYREADY_RECOMMENDATION,
+        withPlayReadyRobustness(configs, robustness, scheme)
+      );
+    } catch {
+      // retry without the scheme hint below
+    }
+  }
+  return tryKeySystemAccess(
+    state,
+    PLAYREADY_RECOMMENDATION,
+    withPlayReadyRobustness(configs, robustness)
+  );
+}
+
+/**
+ * PlayReady access. The classic "com.microsoft.playready" key system is asked
+ * first, with no robustness and no scheme: Edge then picks the level itself
+ * (hardware where the device has it). On Edge/Windows this is the request that
+ * played our cbcs streams with clean audio; asking the ".recommendation" key
+ * system for robustness "3000" protected the video but made the audio crack.
+ * The ".recommendation" levels stay as a fallback for browsers without the
+ * classic key system.
+ */
+async function requestPlayReadyAccess(
+  configs: MediaKeySystemConfiguration[],
+  state?: DrmStreamState,
+  // false: only probe support, without recording or logging a choice.
+  choose = true
+): Promise<MediaKeySystemAccess> {
+  try {
+    const access = await tryKeySystemAccess(
+      state,
+      PLAYREADY,
+      withoutWidevineRobustness(configs)
+    );
+    if (!choose) return access;
+    if (state) {
+      state.chosen = state.playReadyHardware
+        ? "PlayReady (hardware DRM detected)"
+        : "PlayReady";
+    }
+    drmDebug(
+      state,
+      state?.playReadyHardware
+        ? "Using PlayReady (hardware DRM detected: screen recording should be blocked)"
+        : "Using PlayReady"
+    );
+    return access;
+  } catch {
+    // classic key system not available: try the explicit levels below
+  }
+  for (const robustness of [PLAYREADY_HARDWARE_ROBUSTNESS, "2000"]) {
+    try {
+      const access = await requestPlayReadyLevel(state, configs, robustness);
+      if (!choose) return access;
+      if (state) state.chosen = `PlayReady ${robustness}`;
+      drmDebug(
+        state,
+        `Using PlayReady, security level ${robustness} (${
+          robustness === PLAYREADY_HARDWARE_ROBUSTNESS
+            ? "hardware: screen recording is blocked"
+            : "software: screen recording is possible"
+        })`
+      );
+      return access;
+    } catch {
+      // not available at this level
+    }
+  }
+  throw new Error("PlayReady is not available");
+}
+
+/** True when the player has the `prefer-playready` attribute. */
+function prefersPlayReady(state?: DrmStreamState): boolean {
+  try {
+    return !!state?.context?.hasAttribute?.("prefer-playready");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * With `prefer-playready`: true when this stream can use PlayReady hardware
+ * DRM instead of Widevine. The playlist carries a PlayReady key, a PlayReady
+ * licence URL is set, and the device has PlayReady SL3000 (Edge on Windows
+ * with supported graphics). Software-only PlayReady protects no better than
+ * Widevine, so those devices stay on Widevine. Without the attribute, Widevine
+ * stays primary and PlayReady is only used when Widevine is not available.
+ */
+async function preferPlayReady(
+  configs: MediaKeySystemConfiguration[],
+  state?: DrmStreamState
+): Promise<boolean> {
+  if (!state || !prefersPlayReady(state)) return false;
+  // hls.js may ask for access while the MANIFEST_LOADED event that carries the
+  // session keys is still being dispatched: let our listener record them first.
+  await Promise.resolve();
+  drmDebug(
+    state,
+    "Stream keys:",
+    [...state.keyFormats].map((f) => KEY_FORMAT_NAMES[f] ?? f).join(", ") ||
+      "none found",
+    "| encryption:",
+    state.encryptionScheme ?? "unknown"
+  );
+  if (!state.keyFormats.has(PLAYREADY)) {
+    drmDebug(state, "PlayReady skipped: the stream has no PlayReady key");
+    return false;
+  }
+  if (!state.hls?.config?.drmSystems?.[PLAYREADY]?.licenseUrl) {
+    drmDebug(state, "PlayReady skipped: no PlayReady licence URL (drm-token?)");
+    return false;
+  }
+  try {
+    // Hardware check: the level-3000 answer tells us the device has PlayReady
+    // hardware DRM. Playback itself uses requestPlayReadyAccess.
+    await requestPlayReadyLevel(state, configs, PLAYREADY_HARDWARE_ROBUSTNESS);
+    await requestPlayReadyAccess(configs, state, false);
+    state.playReadyHardware = true;
+    return true;
+  } catch {
+    drmDebug(
+      state,
+      "prefer-playready: PlayReady hardware DRM not available on this device/browser for this stream, using Widevine"
+    );
+    return false;
+  }
+}
+
+/**
+ * hls.js `requestMediaKeySystemAccessFunc`. hls.js tries Widevine before
+ * PlayReady, so by default Widevine is primary and PlayReady the fallback.
+ * - Widevine: strongest video robustness the device supports. With the
+ *   `prefer-playready` attribute, when the stream also has PlayReady and the
+ *   device has PlayReady hardware DRM (Edge on Windows), Widevine is declined
+ *   so hls.js moves on to PlayReady: desktop Widevine there is software-only
+ *   and can be screen-recorded.
+ * - PlayReady: classic key system first, see requestPlayReadyAccess.
+ * - Other key systems (FairPlay) are passed through untouched.
  */
 async function requestMediaKeySystemAccessWithBestRobustness(
   keySystem: string,
-  configs: MediaKeySystemConfiguration[]
+  configs: MediaKeySystemConfiguration[],
+  state?: DrmStreamState
 ): Promise<MediaKeySystemAccess> {
   if (!navigator.requestMediaKeySystemAccess) {
     throw new Error(
       `navigator.requestMediaKeySystemAccess is not available (protocol ${location.protocol})`
     );
   }
-  if (keySystem === "com.microsoft.playready") {
-    return navigator.requestMediaKeySystemAccess(
-      keySystem,
-      withoutWidevineRobustness(configs)
+  if (state?.debug && !state.chosen && !state.urlsLogged) {
+    state.urlsLogged = true;
+    drmLog(
+      "Licence URLs configured for:",
+      Object.entries(state.hls?.config?.drmSystems ?? {})
+        .filter(([, v]: [string, any]) => v?.licenseUrl)
+        .map(([k]) => k)
+        .join(", ") || "none"
     );
   }
+  drmDebug(state, `hls.js asks for key system: ${keySystem}`);
+  if (keySystem === PLAYREADY) {
+    await Promise.resolve();
+    return requestPlayReadyAccess(configs, state);
+  }
   if (keySystem !== "com.widevine.alpha") {
-    return navigator.requestMediaKeySystemAccess(keySystem, configs);
+    const access = await tryKeySystemAccess(state, keySystem, configs);
+    if (state) state.chosen = keySystem;
+    drmDebug(state, `Using ${keySystem}`);
+    return access;
+  }
+
+  if (await preferPlayReady(configs, state)) {
+    drmDebug(
+      state,
+      "prefer-playready: PlayReady hardware DRM available, using it instead of Widevine"
+    );
+    throw new Error("Widevine skipped: prefer-playready is set");
   }
 
   let lastError: unknown;
@@ -135,18 +419,305 @@ async function requestMediaKeySystemAccessWithBestRobustness(
       })),
     }));
     try {
-      const access = await navigator.requestMediaKeySystemAccess(
-        keySystem,
-        candidates
+      const access = await tryKeySystemAccess(state, keySystem, candidates);
+      if (state) state.chosen = `Widevine ${robustness}`;
+      drmDebug(
+        state,
+        `Using Widevine, robustness ${robustness} (${
+          robustness.startsWith("HW_")
+            ? "hardware: screen recording is blocked"
+            : "software: screen recording is possible"
+        })`
       );
-      // Indirect ref so the build's `drop: ["console"]` keeps this log.
-      globalThis.console?.log("Widevine video robustness:", robustness);
       return access;
     } catch (error) {
       lastError = error;
     }
   }
   throw lastError ?? new Error("No supported Widevine robustness level");
+}
+
+function isDrmDebugEnabled(context: any): boolean {
+  try {
+    return (
+      !!context?.hasAttribute?.("drm-debug") ||
+      /fp-drm-debug/.test(globalThis.location?.href ?? "")
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Debug mode: what this browser/device supports, independent of the stream,
+ * so one log shows which DRM level and encryption scheme could be used.
+ */
+async function logDrmCapabilityReport(): Promise<void> {
+  if (!navigator.requestMediaKeySystemAccess) {
+    drmLog("Capability report: EME not available (page not https?)");
+    return;
+  }
+  const video = 'video/mp4; codecs="avc1.640028"';
+  const checks: Array<[string, string, string]> = [];
+  for (const scheme of ["cenc", "cbcs", ""]) {
+    for (const r of ["3000", "2000"]) {
+      checks.push([PLAYREADY_RECOMMENDATION, r, scheme]);
+    }
+    for (const r of ["HW_SECURE_ALL", "SW_SECURE_DECODE"]) {
+      checks.push(["com.widevine.alpha", r, scheme]);
+    }
+  }
+  checks.push([PLAYREADY, "", ""]);
+  const lines = await Promise.all(
+    checks.map(async ([keySystem, robustness, encryptionScheme]) => {
+      try {
+        await navigator.requestMediaKeySystemAccess(keySystem, [
+          {
+            initDataTypes: ["cenc"],
+            videoCapabilities: [
+              encryptionScheme
+                ? ({ contentType: video, robustness, encryptionScheme } as any)
+                : robustness
+                  ? { contentType: video, robustness }
+                  : { contentType: video },
+            ],
+          },
+        ]);
+        return `  ✅ ${keySystem} ${robustness || "(no robustness)"} ${encryptionScheme || "(no scheme)"}`;
+      } catch {
+        return `  ❌ ${keySystem} ${robustness || "(no robustness)"} ${encryptionScheme || "(no scheme)"}`;
+      }
+    })
+  );
+  drmLog(
+    "Capability report (3000 / HW_SECURE_ALL = hardware, blocks recording):\n" +
+      lines.join("\n")
+  );
+}
+
+/** Debug mode: log stalls, nudges, buffer gaps and playback events. */
+function installPlaybackDebugLogging(
+  context: any,
+  hls: any,
+  Events: any
+): void {
+  const video: HTMLVideoElement | undefined = context?.video;
+  if (!video) return;
+  const t = () => video.currentTime.toFixed(2);
+  const ranges = (r: TimeRanges | undefined) => {
+    const out: string[] = [];
+    for (let i = 0; r && i < r.length; i++) {
+      out.push(`${r.start(i).toFixed(2)}-${r.end(i).toFixed(2)}`);
+    }
+    return out.join(" ") || "none";
+  };
+  const sourceBufferRanges = () => {
+    const ms: any =
+      (video as any).srcObject ?? hls.bufferController?.mediaSource;
+    const sbs: any = ms?.sourceBuffers;
+    const parts: string[] = [];
+    for (let i = 0; sbs && i < sbs.length; i++) {
+      const mime = (sbs[i] as any)?.__fpType ?? `sb${i}`;
+      try {
+        parts.push(`${mime}[${ranges(sbs[i].buffered)}]`);
+      } catch {
+        // detached
+      }
+    }
+    return parts.join(" ");
+  };
+
+  hls.on(Events.ERROR, (_e: any, data: any) => {
+    if (data?.type === "keySystemError") return;
+    drmLog(
+      `hls.js ${data?.fatal ? "FATAL " : ""}${data?.type}/${data?.details} at t=${t()}`,
+      data?.details === "bufferNudgeOnStall"
+        ? "(playhead nudged forward: audible cut)"
+        : data?.details === "bufferSeekOverHole"
+          ? "(jumped over a buffer gap: audible cut)"
+          : ""
+    );
+  });
+  hls.on(Events.BUFFER_CODECS, (_e: any, data: any) => {
+    drmLog(
+      "Tracks:",
+      Object.entries(data ?? {})
+        .map(([k, v]: [string, any]) => `${k}=${v?.codec ?? "?"}`)
+        .join(", ")
+    );
+  });
+  hls.on(Events.AUDIO_TRACK_SWITCHED, (_e: any, data: any) => {
+    drmLog(`Audio track switched to ${data?.id} at t=${t()}`);
+  });
+
+  let lastWaiting = 0;
+  video.addEventListener("waiting", () => {
+    lastWaiting = performance.now();
+    drmLog(
+      `Video waiting (buffer empty) at t=${t()} buffered=${ranges(video.buffered)} ${sourceBufferRanges()}`
+    );
+  });
+  video.addEventListener("playing", () => {
+    if (lastWaiting) {
+      drmLog(
+        `Resumed after ${Math.round(performance.now() - lastWaiting)} ms at t=${t()}`
+      );
+      lastWaiting = 0;
+    }
+  });
+  video.addEventListener("seeking", () => drmLog(`Seeking to t=${t()}`));
+  video.addEventListener("ratechange", () =>
+    drmLog(`Playback rate ${video.playbackRate} at t=${t()}`)
+  );
+  video.addEventListener("stalled", () =>
+    drmLog(`Network stalled at t=${t()}`)
+  );
+
+  // Every 5 s while playing: time drift, buffer ahead and dropped frames.
+  let lastWall = performance.now();
+  let lastMedia = video.currentTime;
+  const timer = setInterval(() => {
+    if (!video.isConnected) {
+      clearInterval(timer);
+      return;
+    }
+    if (video.paused) {
+      lastWall = performance.now();
+      lastMedia = video.currentTime;
+      return;
+    }
+    const wall = (performance.now() - lastWall) / 1000;
+    const media = video.currentTime - lastMedia;
+    const q = (video as any).getVideoPlaybackQuality?.();
+    drmLog(
+      `Health t=${t()} played ${media.toFixed(2)}s in ${wall.toFixed(2)}s` +
+        ` buffered=${ranges(video.buffered)}` +
+        (q ? ` dropped=${q.droppedVideoFrames}/${q.totalVideoFrames}` : "")
+    );
+    lastWall = performance.now();
+    lastMedia = video.currentTime;
+  }, 5000);
+}
+
+/** Debug mode: log licence requests, key statuses and DRM errors. */
+function installDrmDebugLogging(
+  context: any,
+  hls: any,
+  Events: any,
+  state: DrmStreamState
+): void {
+  drmLog("Debug logging on. Browser:", navigator.userAgent);
+  void logDrmCapabilityReport();
+
+  const previousXhrSetup = hls.config.licenseXhrSetup;
+  hls.config.licenseXhrSetup = function (
+    this: any,
+    xhr: XMLHttpRequest,
+    url: string,
+    keyContext: any,
+    challenge: Uint8Array
+  ) {
+    const system = keyContext?.keySystem ?? "?";
+    const started = performance.now();
+    drmLog(`Licence request (${system}) → ${url.split("?")[0]}`);
+    xhr.addEventListener("loadend", () => {
+      drmLog(
+        `Licence response (${system}): HTTP ${xhr.status} in ${Math.round(
+          performance.now() - started
+        )} ms${xhr.status === 200 ? " ✅" : " ❌"}`
+      );
+    });
+    const session: MediaKeySession | undefined = keyContext?.mediaKeysSession;
+    if (session && !(session as any).__fpDrmLogged) {
+      (session as any).__fpDrmLogged = true;
+      session.addEventListener("keystatuseschange", () => {
+        const statuses: string[] = [];
+        session.keyStatuses.forEach((status: any, keyId: any) => {
+          // Edge/Xbox pass (keyId, status) in the opposite order.
+          statuses.push(typeof status === "string" ? status : String(keyId));
+        });
+        drmLog(
+          `Key status: ${statuses.join(", ")}${
+            statuses.includes("output-restricted")
+              ? " (the display/HDCP does not meet the licence's output rules)"
+              : ""
+          }`
+        );
+      });
+    }
+    return previousXhrSetup?.call(this, xhr, url, keyContext, challenge);
+  };
+
+  // Playback health: audio cuts with hardware DRM usually show up here as
+  // stalls, hls.js nudges (small playhead jumps) or gaps in the buffer.
+  installPlaybackDebugLogging(context, hls, Events);
+
+  hls.on(Events.ERROR, (_e: any, data: any) => {
+    if (data?.type !== "keySystemError") return;
+    drmLog(
+      `DRM error: ${data.details}${data.fatal ? " (fatal)" : ""}`,
+      data.response?.code ? `HTTP ${data.response.code}` : "",
+      data.error ? errorText(data.error) : (data.reason ?? "")
+    );
+  });
+
+  const video: HTMLVideoElement | undefined = context?.video;
+  video?.addEventListener("error", () => {
+    const err = video.error;
+    drmLog(`Video error: code ${err?.code} ${err?.message ?? ""}`);
+  });
+  video?.addEventListener(
+    "playing",
+    () => {
+      drmLog(
+        "Video is playing. DRM:",
+        state.chosen ??
+          ((video as any).mediaKeys
+            ? "native (Safari)"
+            : "none (not encrypted)")
+      );
+    },
+    { once: true }
+  );
+}
+
+/**
+ * Give this hls.js instance its own key-system access function, which knows
+ * the stream's key formats (from session keys and level playlists), so with
+ * `prefer-playready` Widevine is only declined when the stream really offers
+ * PlayReady.
+ */
+function installDrmKeySystemPreference(context: any): void {
+  const hls = context.hls;
+  const Events = HlsApi().Events;
+  if (!hls?.config || !Events) return;
+  const state: DrmStreamState = {
+    keyFormats: new Set(),
+    hls,
+    context,
+    debug: isDrmDebugEnabled(context),
+  };
+  const addKeyFormat = (key: any) => {
+    if (key?.keyFormat) state.keyFormats.add(key.keyFormat);
+    if (key?.method === "SAMPLE-AES") state.encryptionScheme = "cbcs";
+    else if (/^SAMPLE-AES-(CTR|CENC)$/.test(key?.method ?? ""))
+      state.encryptionScheme = "cenc";
+  };
+  hls.on(Events.MANIFEST_LOADED, (_e: any, data: any) => {
+    data?.sessionKeys?.forEach(addKeyFormat);
+  });
+  const fromDetails = (_e: any, data: any) => {
+    data?.details?.encryptedFragments?.forEach((frag: any) => {
+      Object.values(frag?.levelkeys ?? {}).forEach(addKeyFormat);
+    });
+  };
+  hls.on(Events.LEVEL_LOADED, fromDetails);
+  hls.on(Events.AUDIO_TRACK_LOADED, fromDetails);
+  hls.config.requestMediaKeySystemAccessFunc = (
+    keySystem: string,
+    configs: MediaKeySystemConfiguration[]
+  ) => requestMediaKeySystemAccessWithBestRobustness(keySystem, configs, state);
+  if (state.debug) installDrmDebugLogging(context, hls, Events, state);
 }
 
 const configHls: Partial<HlsConfig> = {
@@ -176,8 +747,9 @@ const configHls: Partial<HlsConfig> = {
     "com.apple.fps": {
       licenseUrl: "",
     },
-    // hls.js tries FairPlay, then Widevine, then PlayReady, so browsers with
-    // Widevine (Chrome, Edge…) keep it; PlayReady-only devices use this.
+    // Fallback when Widevine is not available (Xbox, some smart TVs), or the
+    // primary system with the `prefer-playready` attribute (see
+    // requestMediaKeySystemAccessWithBestRobustness).
     "com.microsoft.playready": {
       licenseUrl: "",
     },
@@ -946,6 +1518,7 @@ function initializeHLS(
 }
 
 function hlsListeners(context: any) {
+  installDrmKeySystemPreference(context);
   context.hls.on(HlsApi().Events.RECOVERED, () => {
     hideError(context);
   });

@@ -229,6 +229,14 @@ const videoListeners = (context: any) => {
 
     // Instead of setTimeout, rely on actual loading:
     context.video.addEventListener("loadedmetadata", () => {
+      // Pin the video's own shape (see the video rule in InnerHtml.ts).
+      const { videoWidth, videoHeight } = context.video;
+      if (videoWidth > 0 && videoHeight > 0) {
+        context.video.style.setProperty(
+          "--fp-media-aspect",
+          `${videoWidth} / ${videoHeight}`
+        );
+      }
       context.dispatchEvent(new Event("loadedmetadata"));
     });
 

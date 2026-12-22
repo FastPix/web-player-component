@@ -234,7 +234,15 @@ function updateNativeSubtitleContainer(self: any, track: TextTrack): void {
       : null;
 
   if (cue && self.initialPlayClick) {
-    container.innerHTML = (cue as any).text ?? "";
+    // Never assign cue text to innerHTML: it comes from the stream and could
+    // carry markup like <img onerror>. getCueAsHTML() is the browser's safe
+    // WebVTT parser: it keeps <b>, <i>, <u>, <ruby> and <c.class> styling and
+    // turns everything else into plain text.
+    const html =
+      typeof (cue as any).getCueAsHTML === "function"
+        ? (cue as any).getCueAsHTML()
+        : documentObject.createTextNode(String((cue as any).text ?? ""));
+    container.replaceChildren(html);
     container.classList.add("contained");
   } else {
     container.innerHTML = "";
@@ -1059,7 +1067,13 @@ export class FastPixPlayer extends windowObject.HTMLElement {
   }
 
   get poster() {
-    return this.video ? this.video.poster : "";
+    if (!this.video) return "";
+    // A signed thumbnail is shown from a downloaded copy (a blob: URL, see
+    // customizeThumbnail): report the address it came from.
+    const self = this as any;
+    if (self.__fpPosterBlobUrl && this.video.poster === self.__fpPosterBlobUrl)
+      return self.__fpPosterSourceUrl ?? "";
+    return this.video.poster;
   }
 
   get autoplay() {

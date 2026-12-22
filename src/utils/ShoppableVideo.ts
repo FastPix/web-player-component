@@ -1,6 +1,31 @@
 import { documentObject } from "./CustomElements";
 import { resizeVideoWidth } from "./ResizeVideo";
 
+// Product data is inserted into HTML templates: escape it so a name or URL
+// can't break out of its attribute or add markup. The browser decodes the
+// entities again, so the rendered text and image URLs are unchanged.
+function escapeHtml(value: unknown): string {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+// Open only web links: blocks javascript: and data: URLs. Relative links
+// still work because they are resolved against the page.
+function openSafeLink(url: unknown): void {
+  if (!url) return;
+  try {
+    const parsed = new URL(String(url), window.location.href);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return;
+    window.open(parsed.href, "_blank", "noopener,noreferrer");
+  } catch {
+    // ignore invalid URLs
+  }
+}
+
 // Helper type guard
 function isValidMarker(marker: any): marker is {
   seekTime: number;
@@ -33,9 +58,7 @@ function handleOpenLinkAction(
   }
 
   const url = prod.onProductClick.params?.targetUrl;
-  if (url) {
-    window.open(url, "_blank", "noopener,noreferrer");
-  }
+  openSafeLink(url);
 
   const shouldDance =
     sidebarWasOpenBeforeClose === undefined || !sidebarWasOpenBeforeClose;
@@ -136,7 +159,7 @@ function setupHotspotClickHandler(spot: HTMLDivElement, marker: any): void {
   spot.onclick = (ev: MouseEvent) => {
     if (ev.target === spot || spot.contains(ev.target as Node)) {
       ev.stopPropagation();
-      window.open(marker.link, "_blank", "noopener,noreferrer");
+      openSafeLink(marker.link);
     }
   };
 }
@@ -403,9 +426,9 @@ function showPostPlayOverlayUI(context: any) {
     prodDiv.style.padding = "0";
     prodDiv.innerHTML = `
       <div class="thumbWrap" style="position:relative;width:100%;height:${thumbHeight}px;overflow:hidden;border-radius:8px 8px 0 0;">
-        <img src="${prod.thumbnail}" class="cartProductImage" alt="${prod.name}" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:8px 8px 0 0;"/>
+        <img src="${escapeHtml(prod.thumbnail)}" class="cartProductImage" alt="${escapeHtml(prod.name)}" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:8px 8px 0 0;"/>
       </div>
-      <div style="margin-top:8px;font-weight:600;color:#222;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;width:100%;box-sizing:border-box;padding:0 8px 8px;font-size:14px">${prod.name}</div>
+      <div style="margin-top:8px;font-weight:600;color:#222;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;width:100%;box-sizing:border-box;padding:0 8px 8px;font-size:14px">${escapeHtml(prod.name)}</div>
     `;
 
     // Apply click and hover logic
@@ -508,7 +531,7 @@ function bindCartButtonToggle(context: any) {
     const theme = context.getAttribute ? context.getAttribute("theme") : null;
     if (theme === "shoppable-shorts") {
       const goto = context.cartGotoLink || "https://www.fastpix.com";
-      window.open(goto, "_blank", "noopener,noreferrer");
+      openSafeLink(goto);
       return;
     }
     if (theme === "shoppable-video-player") {
@@ -541,7 +564,7 @@ function populateSidebarProducts(context: any) {
       position: relative;
     `;
     prodDiv.innerHTML = `
-      <img src="${prod.thumbnail}" class="cartProductImage" alt="${prod.name}" style="width:100%;height:auto;object-fit:cover;border-radius:8px;"/>
+      <img src="${escapeHtml(prod.thumbnail)}" class="cartProductImage" alt="${escapeHtml(prod.name)}" style="width:100%;height:auto;object-fit:cover;border-radius:8px;"/>
     `;
 
     // Store optional time range for highlighting
@@ -782,7 +805,7 @@ function shoppableTheme(context: any) {
         e.stopPropagation();
         if (context.getAttribute("theme") === "shoppable-shorts") {
           const goto = context.cartGotoLink || "https://www.fastpix.com";
-          window.open(goto, "_blank", "noopener,noreferrer");
+          openSafeLink(goto);
           return;
         }
         if (context.getAttribute("theme") === "shoppable-video-player") {
@@ -829,7 +852,7 @@ function shoppableTheme(context: any) {
           prodDiv.className = "cartProduct";
           prodDiv.style.position = "relative";
           prodDiv.innerHTML = `
-              <img src="${prod.thumbnail}" class="cartProductImage" style="width:100%;height:auto;object-fit:cover;border-radius:8px;"/>
+              <img src="${escapeHtml(prod.thumbnail)}" class="cartProductImage" style="width:100%;height:auto;object-fit:cover;border-radius:8px;"/>
             `;
 
           // Setup hover and click handlers
