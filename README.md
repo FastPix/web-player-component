@@ -189,9 +189,14 @@ These attributes enable the creation of brand-aligned themes for a cohesive user
   |---|---|
   | Widevine | Chrome, Edge, Firefox, Brave, Opera and Android |
   | FairPlay | Safari on macOS and iOS |
-  | PlayReady | Devices without Widevine, such as Xbox and some smart TVs |
+  | PlayReady | Devices without Widevine, such as Xbox and some smart TVs, and Edge on Windows with hardware DRM support when `prefer-playready` is set |
 
-  Browsers that have both Widevine and PlayReady, such as Edge, use Widevine.
+  By default Widevine is the primary DRM system on Chromium browsers and PlayReady devices, and PlayReady is the fallback when Widevine isn't available.
+  Add the `prefer-playready` attribute to use PlayReady instead of Widevine on devices with PlayReady hardware DRM (Edge on Windows with supported graphics) when the stream has a PlayReady key. Hardware DRM blocks screen recording. Devices without PlayReady hardware DRM, and browsers without PlayReady such as Chrome, keep using Widevine. Chrome on Windows offers websites only software DRM, so recording can't be blocked there.
+
+  ```html
+  <fastpix-player playback-id="..." token="..." drm-token="..." prefer-playready></fastpix-player>
+  ```
   To enable DRM, just follow the guide below and include both `token` (playback token) and `drm-token` (DRM license JWT) as attributes on the `<fastpix-player>` element.  
 
   [Secure Playback with DRM – FastPix Documentation](https://fastpix.com/docs/video-security/set-up-drm-encryption#/)
@@ -276,6 +281,7 @@ These attributes enable the creation of brand-aligned themes for a cohesive user
 - **`playback-id`** – your unique playback identifier
 - **`token`** – standard playback authorization token (JWT)
 - **`drm-token`** – DRM license token (JWT used for license decryption)
+- **`prefer-playready`** – optional. Uses PlayReady instead of Widevine on devices with PlayReady hardware DRM, such as Edge on Windows. Without it, Widevine is used first and PlayReady only where Widevine isn't available
 
 ---
 

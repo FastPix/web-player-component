@@ -450,16 +450,66 @@ export function installDrmCodecFallback(context: any): void {
   });
 }
 
+/** A master playlist the player downloaded before hls.js asked for it. */
+export interface PreloadedManifest {
+  url: string;
+  responseUrl: string;
+  text: string;
+  // performance.now() times of the request that downloaded it.
+  requestStart: number;
+  responseStart: number;
+  responseEnd: number;
+}
+
+// A preloaded playlist is only reused right after it was downloaded: later
+// loads (lazy loading, live reloads, retries) must get a current copy.
+const PRELOADED_MANIFEST_MAX_AGE_MS = 5000;
+
+function sameUrl(a: string, b: string): boolean {
+  if (a === b) return true;
+  try {
+    return new URL(a, location.href).href === new URL(b, location.href).href;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The playlist that fetchStream (utils/index.ts) downloaded while checking
+ * the stream URL, if it is for `url` and still fresh. Returned once only, so
+ * every later load of the same URL goes to the network.
+ */
+function takePreloadedManifest(
+  context: any,
+  url: string
+): PreloadedManifest | null {
+  const pre: PreloadedManifest | undefined = context.__fpManifestPreload;
+  if (!pre) return null;
+  const fresh =
+    performance.now() - pre.responseEnd <= PRELOADED_MANIFEST_MAX_AGE_MS;
+  if (!fresh) {
+    context.__fpManifestPreload = null;
+    return null;
+  }
+  if (!sameUrl(pre.url, url)) return null;
+  context.__fpManifestPreload = null;
+  return pre;
+}
+
 /**
  * An hls.js playlist loader (pLoader) that runs master playlists through
  * `filter` before hls.js parses them. It wraps `Inner` (or, when that is
  * null, hls.js's `config.loader` at load time), so retries, timeouts, request
  * interception and preloaded responses all behave exactly as before. Level
  * and track playlists pass through unchanged.
+ *
+ * `preloaded(url)` may return a master playlist that was already downloaded
+ * for that URL; it is then delivered without a network request.
  */
 export function createCodecFilterLoader(
   Inner: any,
-  filter: (manifest: string) => string | PromiseLike<string>
+  filter: (manifest: string) => string | PromiseLike<string>,
+  preloaded?: (url: string) => PreloadedManifest | null
 ): any {
   return class CodecFilterLoader {
     static readonly fpCodecFilter = true;
@@ -492,32 +542,61 @@ export function createCodecFilterLoader(
         return;
       }
       this.cancelled = false;
-      this.inner.load(context, config, {
-        ...callbacks,
-        onSuccess: (response: any, stats: any, ctx: any, net: any) => {
-          const data = response?.data;
-          // A new response object: a preloaded response may be replayed.
-          const deliver = (next: any) =>
-            callbacks.onSuccess(
-              next === data ? response : { ...response, data: next },
-              stats,
-              ctx,
-              net
-            );
-          if (typeof data !== "string") return deliver(data);
-          let next: string | PromiseLike<string>;
-          try {
-            next = filter(data);
-          } catch {
-            next = data; // never fail playback over codec selection
-          }
-          if (!isThenable<string>(next)) return deliver(next);
-          next.then(
-            (out) => !this.cancelled && deliver(out),
-            () => !this.cancelled && deliver(data)
+      const onSuccess = (response: any, stats: any, ctx: any, net: any) => {
+        const data = response?.data;
+        // A new response object: a preloaded response may be replayed.
+        const deliver = (next: any) =>
+          callbacks.onSuccess(
+            next === data ? response : { ...response, data: next },
+            stats,
+            ctx,
+            net
           );
-        },
-      });
+        if (typeof data !== "string") return deliver(data);
+        let next: string | PromiseLike<string>;
+        try {
+          next = filter(data);
+        } catch {
+          next = data; // never fail playback over codec selection
+        }
+        if (!isThenable<string>(next)) return deliver(next);
+        next.then(
+          (out) => !this.cancelled && deliver(out),
+          () => !this.cancelled && deliver(data)
+        );
+      };
+
+      let pre: PreloadedManifest | null = null;
+      try {
+        pre = preloaded?.(context.url) ?? null;
+      } catch {
+        pre = null;
+      }
+      if (pre) {
+        // Already downloaded by the player's own check of the stream URL:
+        // hand it to hls.js instead of requesting it again. Asynchronous, as
+        // a network response would be.
+        const manifest = pre;
+        this.inner.context = context;
+        const stats = this.inner.stats;
+        if (stats?.loading) {
+          stats.loading.start = manifest.requestStart;
+          stats.loading.first = manifest.responseStart;
+          stats.loading.end = manifest.responseEnd;
+          stats.loaded = stats.total = manifest.text.length;
+        }
+        Promise.resolve().then(() => {
+          if (this.cancelled) return;
+          onSuccess(
+            { url: manifest.responseUrl, data: manifest.text, code: 200 },
+            stats,
+            context,
+            null
+          );
+        });
+        return;
+      }
+      this.inner.load(context, config, { ...callbacks, onSuccess });
     }
 
     abort(): void {
@@ -548,16 +627,20 @@ export function codecFilterPLoader(context: any, inner: any): any {
   const cache: Map<any, any> = (context.__fpCodecLoaders ??= new Map());
   let Loader = cache.get(inner ?? null);
   if (!Loader) {
-    Loader = createCodecFilterLoader(inner ?? null, (manifest) => {
-      const keep = (r: { manifest: string; choice: VideoCodecChoice }) => {
-        context.videoCodecChoice = r.choice;
-        if (context.debugAttribute || context.hasAttribute?.("debug"))
-          console.log("[fastpix] video codec", r.choice);
-        return r.manifest;
-      };
-      const result = selectVideoCodecFor(context, manifest);
-      return isThenable(result) ? result.then(keep) : keep(result);
-    });
+    Loader = createCodecFilterLoader(
+      inner ?? null,
+      (manifest) => {
+        const keep = (r: { manifest: string; choice: VideoCodecChoice }) => {
+          context.videoCodecChoice = r.choice;
+          if (context.debugAttribute || context.hasAttribute?.("debug"))
+            console.log("[fastpix] video codec", r.choice);
+          return r.manifest;
+        };
+        const result = selectVideoCodecFor(context, manifest);
+        return isThenable(result) ? result.then(keep) : keep(result);
+      },
+      (url) => takePreloadedManifest(context, url)
+    );
     cache.set(inner ?? null, Loader);
   }
   return Loader;

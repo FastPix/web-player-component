@@ -263,7 +263,9 @@ async function fetchStream(context: Context, url: string) {
   }
 
   try {
+    const requestStart = performance.now();
     const response = await fetch(url);
+    const responseStart = performance.now();
     const contentType = response.headers.get("Content-Type") ?? "";
     const responseText = await response.text();
 
@@ -300,6 +302,18 @@ async function fetchStream(context: Context, url: string) {
       contentType.includes("application/vnd.apple.mpegurl") ||
       contentType.includes("text/plain")
     ) {
+      // Keep the playlist for hls.js, so it doesn't download it a second time
+      // (see takePreloadedManifest in codecSelection.ts).
+      if (response.status === 200 && responseText) {
+        (context as any).__fpManifestPreload = {
+          url,
+          responseUrl: response.url || url,
+          text: responseText,
+          requestStart,
+          responseStart,
+          responseEnd: performance.now(),
+        };
+      }
       return {
         status: response.status,
         playlist: responseText,

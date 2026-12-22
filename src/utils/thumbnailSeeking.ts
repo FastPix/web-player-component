@@ -699,6 +699,14 @@ function stripTrailingSlashes(value: string): string {
   return value.slice(0, end);
 }
 
+/** Frees the downloaded poster image, if the poster is showing one. */
+function releasePosterBlob(context: any): void {
+  if (!context.__fpPosterBlobUrl) return;
+  URL.revokeObjectURL(context.__fpPosterBlobUrl);
+  context.__fpPosterBlobUrl = null;
+  context.__fpPosterSourceUrl = null;
+}
+
 function customizeThumbnail(context: any) {
   // Set placeholder as poster if available
   if (context.placeholderAttribute) {
@@ -736,18 +744,63 @@ function customizeThumbnail(context: any) {
   if (resolvedBase && playbackId && !context.posterAttribute) {
     const thumbnailUrl = buildThumbnailUrl(resolvedBase);
     if (thumbnailUrl) {
-      const thumbnailImage = new Image();
-      thumbnailImage.onload = () => {
-        if (!context.posterAttribute) {
+      const applyPoster = (image?: Blob) => {
+        if (context.posterAttribute) return;
+        // The video is already showing its first frame (no placeholder
+        // poster): leave it. Setting the poster now makes the browser fetch
+        // the image again, and signed thumbnails (private and DRM media) are
+        // not cacheable and take seconds, so the player went first frame ->
+        // black -> thumbnail, which looked like it loaded twice.
+        const showingFrame =
+          !context.video.poster &&
+          context.video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA;
+        if (showingFrame) return;
+        releasePosterBlob(context);
+        if (image) {
+          // Not cacheable (signed thumbnails): show the copy just downloaded
+          // instead of letting the browser download it a second time.
+          context.__fpPosterBlobUrl = URL.createObjectURL(image);
+          context.__fpPosterSourceUrl = thumbnailUrl;
+          context.video.poster = context.__fpPosterBlobUrl;
+        } else {
           context.video.poster = thumbnailUrl;
         }
       };
-      thumbnailImage.onerror = () => {
+      const warnFailed = () =>
         console.warn(
           `[fastpix-player] poster image failed to load: ${thumbnailUrl}`
         );
+      // Fallback check with an <img>, for image hosts that don't allow fetch
+      // (no CORS headers).
+      const checkWithImage = () => {
+        const thumbnailImage = new Image();
+        thumbnailImage.onload = () => applyPoster();
+        thumbnailImage.onerror = warnFailed;
+        thumbnailImage.src = thumbnailUrl;
       };
-      thumbnailImage.src = thumbnailUrl;
+      // Check the image with fetch: unlike an <img>, a pending fetch doesn't
+      // hold back the page's load event, so a slow thumbnail no longer keeps
+      // the browser tab in its "loading" state for seconds. The download also
+      // fills the HTTP cache, so a cacheable thumbnail then shows at once.
+      if (typeof fetch === "function") {
+        fetch(thumbnailUrl).then((response) => {
+          if (!response.ok) return warnFailed();
+          // With caching headers the browser shows the image from its cache,
+          // so the poster keeps its real URL.
+          const cacheControl = response.headers.get("Cache-Control") ?? "";
+          const cacheable =
+            /max-age=[1-9]/.test(cacheControl) &&
+            !/no-store|no-cache/.test(cacheControl);
+          return response
+            .blob()
+            .then(
+              (blob) => applyPoster(cacheable ? undefined : blob),
+              warnFailed
+            );
+        }, checkWithImage);
+      } else {
+        checkWithImage();
+      }
     }
   }
 

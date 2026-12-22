@@ -11,6 +11,7 @@ interface FastPixPlayerAttributes extends React.HTMLAttributes<HTMLElement> {
   "default-playback-id"?: string;
   token?: string;
   "drm-token"?: string;
+  "prefer-playready"?: BoolLike;
   "stream-type"?: "on-demand" | "live-stream";
   "default-stream-type"?: "on-demand" | "live-stream";
   "custom-domain"?: string;

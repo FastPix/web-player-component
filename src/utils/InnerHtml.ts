@@ -56,6 +56,14 @@ export const skeleton: string = `
 video {
     width: 100%;
     height: 100%;
+    /* Keeps the player's shape when its height comes from the video (no height
+       or --aspect-ratio set on the player): 16:9 until the video's own size is
+       known, then that size (--fp-media-aspect, set on loadedmetadata).
+       Without it the player started as a 150px strip, and collapsed to zero
+       height while a poster set after the metadata was still downloading
+       (slow signed thumbnails on DRM media), so it seemed to load twice.
+       Ignored when the player has a set height, as both sizes are then known. */
+    aspect-ratio: var(--fp-media-aspect, 16 / 9);
     display: block;
     // max-width: 100% !important; /* Ensure the video does not exceed its container */
     // max-height: 100% !important; /* Ensure the video does not exceed its container */
