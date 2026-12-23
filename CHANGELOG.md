@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.0.33]
+
+### Seek bar and picture-in-picture fixes
+
+**Fixed**
+
+- **Grey sliver at the end of the seek bar** – when a video finished or was fully buffered, the last few pixels of the seek bar stayed in the unfilled colour, and a small filled stub showed at the very start. The bar is now empty at the start and completely filled at the end.
+- **Unmuting from picture-in-picture** – muting from the picture-in-picture window worked, but unmuting from it left the video silent and both the window and the player showing muted. Unmuting there now restores the sound and updates the player's volume controls.
+
+**Updated**
+
+- **Analytics** – `@fastpix/video-data-core` updated from 1.0.9 to 1.1.2.
+
 ## [1.0.32]
 
 ### Choose PlayReady hardware DRM on Edge

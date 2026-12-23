@@ -240,16 +240,30 @@ const videoListeners = (context: any) => {
       context.dispatchEvent(new Event("loadedmetadata"));
     });
 
+    // The player mutes by setting `muted` and also volume 0. Something outside
+    // the player's own controls (the picture-in-picture window's mute button,
+    // media keys) only flips `muted`, so an unmute from there left the volume
+    // at 0: still silent, and shown as muted in both places.
+    let wasMuted = !!context.video.muted;
     context.video.addEventListener("volumechange", () => {
       context.volumeControl.value = context.video.volume;
 
-      const volume = context.video.volume;
       const isMuted = context.video.muted;
 
       if (isMuted) {
         context.video.volume = 0;
         context.volumeControl.value = "0";
+      } else if (wasMuted && context.video.volume === 0) {
+        // Unmuted from outside: restore the volume as the player's own unmute
+        // button does. (Its click sets the volume before this event runs.)
+        context.video.volume = 1;
+        context.volumeControl.value = "1";
+        if (!context.hasAttribute("no-volume-pref")) {
+          localStorage.setItem("savedVolume", "1");
+        }
       }
+      wasMuted = isMuted;
+      const volume = context.video.volume;
 
       updateVolumeButtonIcon(context);
       updateVolumeControlBackground(context);
@@ -510,11 +524,14 @@ const videoListeners = (context: any) => {
     // Only the visual bar fill runs on every frame.
     // timeupdate still owns slower-changing UI: time display, chapters,
     // skip-intro / next-episode buttons.
-    // The native range thumb (12px) travels from 6px to (100% - 6px), not 0–100%.
-    // Fill stops use the same mapping so the fill always ends at the thumb's centre.
-    const SEEK_THUMB_PX = 12;
-    const atThumb = (pct: number) =>
-      `calc(${SEEK_THUMB_PX / 2}px + ${pct / 100} * (100% - ${SEEK_THUMB_PX}px))`;
+    // Fill stops are plain percentages of the track, so the bar is empty at
+    // the start and full at the end. The native range thumb (12px) travels
+    // from 6px to (100% - 6px), so the fill's edge is up to 6px from the
+    // thumb's centre, which the thumb always covers when it is shown (hover).
+    // Ending the fill at the thumb's centre instead left the last 6px of a
+    // finished or fully buffered video in the unfilled colour, and a 6px
+    // filled stub at the start.
+    const atThumb = (pct: number) => `${Math.max(0, Math.min(pct, 100))}%`;
 
     // Buffered-but-unplayed span: --progress-bar-buffered (defaults to the primary colour).
     const getBufferedColor = () =>
